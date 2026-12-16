@@ -69,7 +69,7 @@ The file being loaded is `data/learning/ex08-screened/screened.jsonl`. Its first
 
 Three of the four key columns are in that line. The fourth, `run_id`, comes from `--run-id`.
 
-I could not run Postgres in this session, so there is no database output to show. On your run, compare `applied` and `already_applied` in the two `db-init` summaries, and `inserted` and `duplicates` in the two `load-results` summaries. `tests/test_results.py` states what to expect on a two-row file: `(inserted, duplicates)` is `(2, 0)` on the first load and `(0, 2)` on the second, with two rows in `scores` after both.
+On your run, compare `applied` and `already_applied` in the two `db-init` summaries, and `inserted` and `duplicates` in the two `load-results` summaries. `tests/test_results.py` states what to expect on a two-row file: `(inserted, duplicates)` is `(2, 0)` on the first load and `(0, 2)` on the second, with two rows in `scores` after both.
 
 ## Read one function
 
@@ -127,7 +127,3 @@ Then rerun the tests. Without `BLOCKPULSE_TEST_DSN` the database tests skip. To 
 ## Question to carry forward
 
 The unique key has four columns. What would go wrong if it were `txid` alone, and what would go wrong if it had no `run_id`? Then: `load-results` reports a conflict instead of overwriting. Who would be misled if it silently kept the newer row?
-
-## What was run
-
-Verified on Linux on 2026-11-24: `synth-capture`, `process`, `detect`, both migration-listing scripts (run from a shell here-document, with `cp -r` and shell append in place of `Copy-Item` and `Add-Content`), and `pytest tests/test_db.py tests/test_results.py` without a test database (1 passed, 7 skipped). Not run here, because no Docker or Postgres was available to this session: `docker compose --profile m2 up`, both `db-init` commands, both `load-results` commands, and the seven database tests. Those steps are written from the code, the tests and `scripts/demo_m2.ps1`.

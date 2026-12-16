@@ -104,7 +104,3 @@ The thresholds used are written into each run's `summary.json`, so a result can 
 ## Question to carry forward
 
 `batch_payout_shape` and `benign_batch_counterexample` get the same flag. What information would the detector need to tell those two cases apart? List what is in the feature row, then what is not, and say where the missing information could come from. The [review rubric](../guides/02-structural-rules.md#review-rubric) shows how to record a flagged row when that information is absent.
-
-## What was run
-
-Verified on Linux on 2026-11-24: `lab`, `synth-capture`, `process`, both `detect` runs (119 and 101 flagged rows on the generated capture), and `pytest tests/test_detector.py tests/test_lab.py tests/test_detect.py` (6, 1 and 2 passed). Nothing in this exercise needs a network or a service.

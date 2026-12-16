@@ -19,7 +19,6 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-The workspace's `.venv` is already prepared. It reuses the available system packages for this development session; a fresh checkout can use the clean setup above.
 
 Start with the included synthetic recording:
 

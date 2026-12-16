@@ -1,6 +1,6 @@
 # Exercise 27: stateless services, jobs and configuration
 
-The goal is to see how the parts of the stack that hold no data are run, set up and configured, and why "is it ready?" and "is it alive?" must be different questions. You will take Postgres away from the API on purpose and watch what Kubernetes does and does not do about it. This needs the chart installed as in Exercise 26, and like the [Kubernetes guide](../guides/14-kubernetes.md) it has been run only in a cloud session so far.
+The goal is to see how the parts of the stack that hold no data are run, set up and configured, and why "is it ready?" and "is it alive?" must be different questions. You will take Postgres away from the API on purpose and watch what Kubernetes does and does not do about it. This needs the chart installed as in Exercise 26, and like the [Kubernetes guide](../guides/14-kubernetes.md) it has been run only in a Linux container so far.
 
 ## Run it
 
@@ -91,7 +91,3 @@ Read `test_api_is_a_stateless_deployment_behind_a_service_with_split_probes` to 
 ## Question to carry forward
 
 What would happen to the API pods during that outage if liveness also used `/readyz`?
-
-## Verified
-
-Run here on 2026-11-24 (Linux, Helm v3.17.3, no cluster): `helm lint --strict infra/k8s/chart/blockpulse` (0 failed); `helm template bp infra/k8s/chart/blockpulse` with defaults and with `--set postgres.password=other` (the probe excerpt, the connection string and both checksum prefixes are from that output); `python -m pytest -q tests/test_helm_chart.py` (11 passed). `api.yaml`, `app-secret.yaml`, `setup-jobs.yaml`, the Dockerfile and `api.py` were read. Not run here: every `kubectl` command, the scale-down experiment, the port-forward, the `Select-String` form of the pipeline, and the `periodSeconds` edit. The Job results and the 200 responses are quoted from `docs/experiments/2026-11-24-de7-kubernetes.md` (section DE7c). The `0/1` behaviour is the chart's stated design, not a recorded measurement.

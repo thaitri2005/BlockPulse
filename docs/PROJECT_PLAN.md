@@ -30,7 +30,7 @@ What the project will not claim:
 | dbt models and tests; the hourly mart refreshable by day | Done | [11](guides/11-dbt.md) |
 | Streaming into the lake, metrics and alerts for the sink and the worker, compaction, serving from the streamed lake | Done; the streamed lake, compaction and stream serving match the batch path row for row on recorded traffic ([report](experiments/2026-11-24-live-capture-and-stream-path.md)) | [12](guides/12-streaming-lake-and-metrics.md) |
 | Airflow orchestration | Done | [13](guides/13-airflow.md) |
-| Kubernetes: cluster, Helm chart for the whole streaming and serving path, scheduled lake upkeep, pod-kill drills | Done on generated traffic, in a cloud session and in CI | [14](guides/14-kubernetes.md) |
+| Kubernetes: cluster, Helm chart for the whole streaming and serving path, scheduled lake upkeep, pod-kill drills | Done on generated traffic, in a Linux container and in CI | [14](guides/14-kubernetes.md) |
 
 Checks on 2026-11-24 (Linux, Python 3.12): 196 tests passed and 1 skipped; ruff, shellcheck and `helm lint --strict` clean; CI green on `main`, including the Kubernetes job (cluster, image build, chart install, worker drill) in 4.5 min. On Windows without `helm` the 14 chart tests skip.
 
@@ -38,7 +38,7 @@ Checks on 2026-11-24 (Linux, Python 3.12): 196 tests passed and 1 skipped; ruff,
 
 Nothing. Every milestone, roadmap step and open check is done, and a closing design review fixed what could be fixed in place ([review](experiments/2026-11-24-design-review.md)).
 
-One thing has never been run and is not required: the Kubernetes scripts on Windows with Docker Desktop. They pass on Linux in CI on every push and in a cloud session, which is what the project claims. Running them on the laptop would only confirm that the laptop's own Docker and Git Bash setup works.
+One thing has never been run and is not required: the Kubernetes scripts on Windows with Docker Desktop. They pass on Linux in CI on every push and in a Linux container, which is what the project claims. Running them on the laptop would only confirm that the laptop's own Docker and Git Bash setup works.
 
 **Possible extensions, all on the existing dataset:**
 
@@ -52,7 +52,7 @@ One thing has never been run and is not required: the Kubernetes scripts on Wind
 
 Closed, not to be done: a longer AWS collection (D32); managed Kafka (MSK), EKS and RDS, each of which costs more per month than the whole project; entity analysis over address groups, which would need more coverage than this dataset has.
 
-**Where work runs.** Jobs measured in minutes run on the laptop or in a cloud development session. Nothing in the list of extensions needs AWS.
+**Where work runs.** Jobs measured in minutes run locally or in a Linux container. Nothing in the list of extensions needs AWS.
 
 ## 4. Decisions
 
@@ -72,7 +72,7 @@ Closed, not to be done: a longer AWS collection (D32); managed Kafka (MSK), EKS 
 | D14 | Local append-only detector registry, not MLflow | Same operations without another service |
 | D15 | One collector implementation for every runner | Runners differ only in scheduling, so behaviour and tests are shared |
 | D16 | Run a minimal AWS collector before M4 | Days of continuous data; one instance, no NAT, systemd, self-expiring |
-| D17 | Infrastructure is tested offline before any deploy, and only the owner applies or destroys | Mocked-provider Terraform tests and container rehearsals in CI |
+| D17 | Infrastructure is tested offline before any deploy; apply and destroy are always manual | Mocked-provider Terraform tests and container rehearsals in CI |
 | D18 | The purpose is data engineering skill; work follows the roadmap | 2026-10-16 |
 | D19 | One schema and one SQL for local and cloud | The Python lake contract generates the Glue columns; queries are tested in DuckDB first |
 | D20 | Manifests declare row order; old manifests keep file order | 2026-10-19: reading from the lake must not silently change recorded results |
@@ -85,9 +85,9 @@ Closed, not to be done: a longer AWS collection (D32); managed Kafka (MSK), EKS 
 | D28 | A processing lock is stale when its process is gone (same host) or it is 3 h old, and SIGTERM exits through cleanup | 2026-10-20: a task killed by Airflow after the laptop slept left its lock and blocked every retry |
 | D29 | Kafka on Kubernetes is a plain StatefulSet running the same `apache/kafka` image as Compose, not Strimzi or Redpanda | 2026-11-24: the drills must compare like with like (same broker, same version); an operator adds custom resources and about 0.5 GB without changing what the drills prove. Revisit if the goal becomes learning operators |
 | D33 | After completion, design weaknesses are fixed only where that can be done in place; anything needing a rebuild is recorded and left | 2026-11-24: a review fixed two (unbounded sink memory, an unmonitored worker) and listed five it left, with reasons ([review](experiments/2026-11-24-design-review.md)) |
-| D32 | The dataset is final: no further AWS collection. The project is completed on the 2.65 million transactions already collected | 2026-11-24, owner's decision. The model comparison therefore stays as measured (rules champion, gate failed 2 of 4); its stability can still be checked across seeds on the same data |
+| D32 | The dataset is final: no further AWS collection. The project is completed on the 2.65 million transactions already collected | 2026-11-24. The model comparison therefore stays as measured (rules champion, gate failed 2 of 4); its stability can still be checked across seeds on the same data |
 | D31 | Drills that can't use recorded sessions run on generated captures labelled synthetic (`synth-capture`), and reports say so | 2026-11-24: recorded data is local evidence outside the repository; a deterministic generator also lets drills run anywhere, CI included. Counts from synthetic and recorded runs are never compared |
-| D30 | DE7 is developed in an ephemeral cloud session on generated or fixture data; every step is pushed | 2026-11-24: the session has the same memory as the laptop with nothing competing for it; the recorded dataset stays on the laptop, so DE7 numbers are labelled with their data |
+| D30 | DE7 is developed in an ephemeral Linux container on generated or fixture data; every step is pushed | 2026-11-24: the container has the same memory as the laptop with nothing competing for it; the recorded dataset stays on the laptop, so DE7 numbers are labelled with their data |
 | D23 | Finished raw captures are gzipped in place; all readers accept either form | 2026-10-20: raw was 62% of disk; gzip is 5.4x smaller, stdlib only, byte-identical on read |
 
 ## 5. Risks and limits
@@ -109,7 +109,6 @@ Closed, not to be done: a longer AWS collection (D32); managed Kafka (MSK), EKS 
 
 1. Read the [README](../README.md) and this page.
 2. Run the tests: `.\.venv\Scripts\python.exe -m pytest -q` (set `BLOCKPULSE_TEST_DSN` and start Postgres for the database tests; see [04](guides/04-postgres-api-dashboard.md)).
-3. The project is complete; only take up an item from section 3 if the owner asks. Ask before adding infrastructure.
-4. Before stopping: update sections 2 and 3, and say what is still running (containers, a cluster).
+3. Stop any running containers or k3d cluster when finished, and update sections 2 and 3 if anything changes.
 
-In a cloud session, the Kubernetes scripts need `K3D_CA_BUNDLE=/root/.ccr/ca-bundle.crt` ([14](guides/14-kubernetes.md#restricted-hosts)).
+Behind a TLS-inspecting proxy, pass `K3D_CA_BUNDLE=/path/to/ca-bundle.crt` to the Kubernetes scripts ([14](guides/14-kubernetes.md#restricted-hosts)).

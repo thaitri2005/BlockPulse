@@ -4,8 +4,8 @@
 #   bash infra/k8s/cluster-up.sh            # create (or reuse) the cluster "blockpulse"
 #   k3d cluster delete blockpulse           # remove it and everything in it
 #
-# Two optional fixes make the same cluster work inside a restricted container (a cloud dev session, some CI
-# runners). On a normal laptop neither applies and the script is just `k3d cluster create`.
+# Two optional fixes make the same cluster work inside a restricted container (for example, some CI
+# runners or proxied Linux containers). On a normal laptop neither applies and the script is just `k3d cluster create`.
 #
 #   K3D_CA_BUNDLE=/path/ca.crt   Trust this CA inside the node. Needed when image pulls go through a TLS-inspecting
 #                                proxy; without it pods stay in ContainerCreating with "x509: certificate signed by

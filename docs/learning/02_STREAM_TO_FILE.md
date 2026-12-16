@@ -2,7 +2,7 @@
 
 The goal is to understand what `capture` writes to disk and why. A **WebSocket** is a long-lived connection over which the server pushes messages as they happen. Each message is saved inside an **envelope**: a small record of fields we add around the provider's text. The file format is **JSONL**, one JSON object per line. By the end you should be able to say which fields are ours, which are the provider's, and what a reconnect does and does not give back.
 
-The recorded captures under `data/raw/` exist only on the owner's machine. This exercise uses a generated capture, so it works anywhere. Generated data is labelled `source_mode: synthetic`; nothing in it was broadcast or observed.
+The recorded captures under `data/raw/` are git-ignored and stay local. This exercise uses a generated capture, so it works anywhere. Generated data is labelled `source_mode: synthetic`; nothing in it was broadcast or observed.
 
 ## Run it
 
@@ -121,7 +121,3 @@ Read `test_disconnect_reconnect_and_sequence_discontinuity` in `tests/test_captu
 ## Question to carry forward
 
 Why can't a reconnect recover the transactions we missed? Start from what the subscription message asks the server for, and what the server would need to know about us to resend the gap.
-
-## What was run
-
-Verified on Linux on 2026-11-24 with the project's interpreter: `synth-capture`, the one-line `process` experiment (exit code 3), and `pytest tests/test_capture.py tests/test_events.py` (11 and 5 passed). The journal excerpt came from `capture()` driven by the test's scripted connection, not from a network. The live `capture` command was not run here, and the PowerShell file commands were checked through their Linux equivalents only.

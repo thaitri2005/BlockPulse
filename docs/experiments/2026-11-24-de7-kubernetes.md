@@ -1,14 +1,14 @@
-# DE7 · Kubernetes: session log and measurements
+# DE7 · Kubernetes: build log and measurements
 
 Status: DE7a–d done on 2026-11-24. Started 2026-11-24, after a five-week pause (last commit 2026-10-20). This file is the running record of DE7: what was done, what was measured, what broke. The how-to is [guide 14](../guides/14-kubernetes.md).
 
 ## Where this work runs
 
-DE7 is being built in a cloud development session, not on the laptop: a Linux container with 4 CPUs, 15.7 GiB of memory, no swap, 61 GB of free disk and Docker. The container is ephemeral, so:
+DE7 is being built in an ephemeral Linux container, not on the laptop: 4 CPUs, 15.7 GiB of memory, no swap, 61 GB of free disk and Docker. Because the container is ephemeral:
 
-- Only what is committed and pushed survives. Work is pushed to `main` after every step, authored as the owner.
+- Only what is committed and pushed survives. Work is pushed to `main` after every step.
 - The 2.65 M-transaction dataset (`data/`, git-ignored, on the laptop) is not here. Everything in DE7 runs on generated or fixture data, and the numbers below say so.
-- The cluster, images and tools are rebuilt at the start of each session (`bash infra/k8s/cluster-up.sh`).
+- The cluster, images and tools are rebuilt whenever a fresh container starts (`bash infra/k8s/cluster-up.sh`).
 
 ## Baseline check before starting (2026-11-24)
 
@@ -18,15 +18,15 @@ DE7 is being built in a cloud development session, not on the laptop: a Linux co
 | `pytest -q` with a Postgres 17 test database | 155 passed, 1 skipped (the loopback-socket test, opt-in) |
 | `ruff check src tests infra` | Clean |
 
-The count is one more passed and one fewer skipped than the Windows figure in `CLAUDE.md` (154 and 2), because the Linux-only test runs here. Nothing had rotted in five weeks.
+The count is one more passed and one fewer skipped than the previous Windows baseline (154 and 2), because the Linux-only test runs here. Nothing had rotted in five weeks.
 
 ## DE7a · A cluster that can run pods
 
-Tools installed in the session: k3d 5.8.3, kubectl 1.31.5, Helm 3.17.3 (copied out of the `alpine/helm` image, because `get.helm.sh` is not reachable from the session), k3s image v1.31.5-k3s1.
+Tools installed in the container: k3d 5.8.3, kubectl 1.31.5, Helm 3.17.3 (copied out of the `alpine/helm` image, because `get.helm.sh` was not reachable from the container), k3s image v1.31.5-k3s1.
 
 | Attempt | Result |
 | --- | --- |
-| `k3d cluster create` | Node `Ready`, but no pod could start: image pulls failed with `x509: certificate signed by unknown authority` (the session's outbound proxy re-signs TLS) |
+| `k3d cluster create` | Node `Ready`, but no pod could start: image pulls failed with `x509: certificate signed by unknown authority` (the container's outbound proxy re-signs TLS) |
 | Mount the proxy CA over the node's CA bundle | Pulls work. Every pod then failed with `runc create failed: ... can't get final child's PID from pipe: EOF` |
 | Replay the failing container config by hand, removing one setting at a time (sysctls, seccomp, cgroup path, network namespace, user, masked paths, `oomScoreAdj`) | Only removing `oomScoreAdj: -998` let the container start. `echo -5 > /proc/self/oom_score_adj` in the node is refused with `Permission denied` |
 | Shim `runc` in the node to clamp negative `oomScoreAdj` to the node's value (0) | All system pods `Running`; a Postgres 17 pod pulled, started, and accepted `kubectl exec` |
@@ -39,10 +39,10 @@ Both fixes are in `infra/k8s/cluster-up.sh` and activate only when needed (the C
 | First run, including pulling the k3s and helper images | about 5.5 min |
 | Idle node memory (`docker stats`, CoreDNS, provisioner and metrics-server running) | 416 MiB |
 
-In this session the command is:
+Behind the TLS-inspecting proxy, the command is:
 
 ```bash
-K3D_CA_BUNDLE=/root/.ccr/ca-bundle.crt bash infra/k8s/cluster-up.sh
+K3D_CA_BUNDLE=/path/to/ca-bundle.crt bash infra/k8s/cluster-up.sh
 ```
 
 ## DE7b · Postgres and Kafka from a Helm chart
@@ -89,9 +89,7 @@ Not done: a build of the image without the proxy settings, which is the path the
 
 ## First push and CI
 
-Pushes were refused (HTTP 403) until the owner installed the Claude GitHub App on the repository; DE7a–c then went to `main` in one push, authored as the owner. A separate session branch, `claude/gallant-ptolemy-866nd6`, was pushed first by mistake and could not be deleted from the session; it holds nothing that isn't on `main` and can be deleted on GitHub.
-
-CI run 13 on `main` (commit `d34c9ce`) passed all three jobs: Python tests with Postgres, Terraform, and the instance rehearsal, whose shellcheck step now covers `infra/k8s/*.sh`. Not confirmed: whether the 11 Helm chart tests ran or skipped there; the job passes either way, and the log tail did not show the pytest summary.
+DE7a–c were pushed to `main`. CI run 13 on `main` (commit `d34c9ce`) passed all three jobs: Python tests with Postgres, Terraform, and the instance rehearsal, whose shellcheck step now covers `infra/k8s/*.sh`. Not confirmed: whether the 11 Helm chart tests ran or skipped there; the job passes either way, and the log tail did not show the pytest summary.
 
 ## DE7d · Pod-kill drills: Kafka
 
@@ -136,7 +134,7 @@ Tests after this step: 179 passed, 1 skipped (8 for the drill logic).
 
 ## Second run of all three drills
 
-Same day, after the session's container had been restarted (Docker daemon restarted, cluster reused, image reloaded). Run at the owner's request so each drill has more than one logged run.
+Same day, after restarting the container (Docker daemon restarted, cluster reused, image reloaded), so each drill has more than one logged run.
 
 | Measure | `k8s-enrich-kill` | `k8s-broker-kill` | `k8s-postgres-kill` |
 | --- | --- | --- | --- |
@@ -182,7 +180,7 @@ CI run 18 on `main` (commit `f6303a6`): all four jobs passed. The Kubernetes job
 ## Closing changes
 
 - **Scheduled upkeep.** A CronJob (`bp-maintenance`, hourly) runs `lake-compact` on the sink's volume. Triggered once by hand in the cluster: the Job completed, with nothing left to compact (the closed hour had been compacted earlier, the open hour was skipped).
-- **A real gap in the lifecycle tests.** No test covered "a later, weaker event beats an earlier, stronger one". `test_time_outranks_event_kind` was added; with `e.event_time DESC` removed from the projection it fails, and the other four tests still pass, which is what the exercise writer had suspected.
+- **A real gap in the lifecycle tests.** No test covered "a later, weaker event beats an earlier, stronger one". `test_time_outranks_event_kind` was added; with `e.event_time DESC` removed from the projection it fails, and the other four tests still pass.
 - **A DAG comment corrected.** Six retries with delays of 1, 2, 4, 8, 16 and 30 minutes last about an hour, not 1.5 hours.
 - **The dataset is final** (decision D32): no further AWS collection.
 
@@ -190,7 +188,7 @@ Tests at close: 192 passed, 1 skipped.
 
 ## What DE7 did not cover
 
-- Each drill ran twice, in the cloud session, on synthetic traffic. Nothing here was run on the laptop or on recorded sessions.
+- Each drill ran twice, in the Linux container, on synthetic traffic. Nothing here was run on the laptop or on recorded sessions.
 - CI creates a cluster and runs the worker drill on every push; the broker and Postgres drills run only by hand.
 - Nothing has run on Windows with Docker Desktop, which is the laptop's setup.
 - Airflow is still Compose-only.

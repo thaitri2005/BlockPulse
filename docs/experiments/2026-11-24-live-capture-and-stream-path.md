@@ -1,6 +1,6 @@
 # Live capture into Kafka, and the streamed path on recorded traffic
 
-Date: 2026-11-24. Run in a cloud development session, which turned out to reach the public mempool WebSocket (earlier agent sessions could not). This closes the two checks that were still open: the live `capture-kafka` smoke test from milestone M1, and compaction and stream serving on recorded rather than generated traffic.
+Date: 2026-11-24. Run in a Linux container with outbound access to the public mempool WebSocket. This closes the two checks that were still open: the live `capture-kafka` smoke test from milestone M1, and compaction and stream serving on recorded rather than generated traffic.
 
 Everything here is real mempool data from `wss://node203.sv1.mempool.space/api/v1/ws`. Kafka was the `m1` Compose service; Postgres was a throwaway container with a separate `blockpulse_live` database. The enrichment worker's REST fallback pointed at an unreachable address, so the public REST API was not called. Raw output is in [`reports/live-2026-11-24/`](reports/live-2026-11-24/).
 

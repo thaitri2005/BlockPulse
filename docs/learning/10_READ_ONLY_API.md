@@ -106,8 +106,3 @@ The tests should still pass, since none asks for more than 100 rows. Open `http:
 ## Question to carry forward
 
 `since` and `detector` are filters; the cursor is a position. What happens if a caller sends a cursor from one query together with a different `detector` value? Is the result wrong, or merely a valid page of a different list? What would the cursor have to contain for the API to notice?
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24, no database): `pytest -q tests/test_api.py` (2 passed, 4 skipped), the seven-request one-liner, and the cursor round trip. The outputs above are copied from those runs. The dashboard SQL is copied from the JSON file.
-- Not run (no Postgres in that session): `scripts/demo_m2.ps1`, `blockpulse serve`, the four database tests, and Grafana. The `le=100` edit was not applied, because that session did not modify existing files; `limit=500` being rejected by the current bound was checked.

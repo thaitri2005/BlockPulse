@@ -138,7 +138,7 @@ All six runs passed every check, as did a seventh run of the worker drill after 
 
 ## Restricted hosts
 
-Inside a sandboxed container (a cloud development session, some CI runners) three things fail; the scripts handle them. On a normal laptop none applies.
+Inside a restricted container (some CI runners or proxied Linux containers) three things fail; the scripts handle them. On a normal laptop none applies.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
@@ -162,4 +162,4 @@ Inside a sandboxed container (a cloud development session, some CI runners) thre
 - Airflow is not in the chart, and there is no ingress.
 - The maintenance CronJob mounts the sink's ReadWriteOnce volume, which works because it is scheduled onto the sink's node. The scheduled serving rebuild is off by default because it replaces what Postgres serves with the streamed data only.
 - Prometheus keeps its data in the pod; replacing the pod loses the history.
-- The drills use generated traffic, in a cloud session and in CI (the worker drill on every push, on a plain Linux runner with none of the restricted-host fixes). Recorded traffic has gone through the deployment once: two live captures, 503 messages ([report](../experiments/2026-11-24-live-capture-and-stream-path.md)). Nothing has run on Windows with Docker Desktop.
+- The drills use generated traffic, in a Linux container and in CI (the worker drill on every push, on a plain Linux runner with none of the restricted-host fixes). Recorded traffic has gone through the deployment once: two live captures, 503 messages ([report](../experiments/2026-11-24-live-capture-and-stream-path.md)). Nothing has run on Windows with Docker Desktop.

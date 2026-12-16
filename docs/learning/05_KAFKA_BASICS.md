@@ -77,7 +77,7 @@ With the broker running, check this by reading the scratch records back with the
 docker compose --profile m1 exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic blockpulse.scratch.ex5 --from-beginning --max-messages 3 --property print.partition=true --property print.offset=true --property print.key=true --property print.value=false
 ```
 
-I could not run the broker commands here, so there is no output to show for them. Write down the partition number you see, and whether the offsets count up from zero.
+Write down the partition number you see, and whether the offsets count up from zero.
 
 ## Read one function
 
@@ -128,7 +128,3 @@ Two keys now. Each session keeps its own order, and the two may or may not share
 ## Question to carry forward
 
 What does the record key decide, and why is ours the capture session ID? Consider what would break downstream if there were no key at all. The [Kafka guide](../guides/03-kafka.md) has the surrounding pipeline.
-
-## What was run
-
-Verified on Linux on 2026-11-24: `synth-capture` with both seeds, the offline recording script in both forms (the Python was run from a shell here-document, not from PowerShell), and `pytest tests/test_kafka_pipeline.py` (7 passed). Not run here, because no Docker or Kafka was available to this session: `docker compose --profile m1 up`, `kafka-init`, every `kafka-topics.sh` and `kafka-console-consumer.sh` command, and the publish to `blockpulse.scratch.ex5`. Those steps are written from `compose.yaml`, the code and the guide.

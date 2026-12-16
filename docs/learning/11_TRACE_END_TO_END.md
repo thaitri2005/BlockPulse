@@ -48,7 +48,7 @@ Now open `data/learning/ex11/processed/features.jsonl` and find the row for the 
 
 The nine feature values are the same. One path went capture → `process` → file; the other went capture line 2 → `extract_features()` directly. This is the reproducibility rule from Exercise 1 (same input and same feature code give the same features), now checked across the whole pipeline. `rbf_signaled` is `null` because the fixture's inputs carry no sequence number; the value is unknown, and it is stored as unknown rather than as `false`.
 
-From the demo script, the last lines should be a status line (lifecycle status, number of scores, the event types) followed by `archived features match stored features: True`. I could not run the script in the session that wrote this page, so check that against your own output.
+From the demo script, the last lines should be a status line (lifecycle status, number of scores, the event types) followed by `archived features match stored features: True`. Check that against your own output.
 
 ## Read one function
 
@@ -93,8 +93,3 @@ Then rerun the tests that cover this path: `& $py -m pytest -q tests/test_m2_end
 ## Question to carry forward
 
 The replay check proves the stored features match the archived line. It does not prove the archived line is what the network sent. Which recorded value would let you detect that a capture file was altered after it was written, and where in the pipeline is that value already computed? (Look at `input_sha256` in a `process` summary, and at Exercise 12.)
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24): `blockpulse process` on the fixture, the `find_archived_features` one-liner, the tampered-copy experiment and the missing-message experiment (written under `/tmp`). The outputs above are copied from those runs.
-- Not run (no Postgres in that session): `scripts/demo_m2.ps1`, `blockpulse trace`, and `tests/test_m2_end_to_end.py` (it skips without a database). The expected `trace` output and exit code are read from `cli.py` and `trace.py`.

@@ -99,9 +99,3 @@ A second experiment needs no edit: add `--seed 12 --output $w/sweep-seed12`. The
 ## Question to carry forward
 
 A benign control is "ordinary behaviour we chose to generate". A small batch from an exchange and any other transaction with 2 inputs and 6 outputs have identical features. What could a sweep never tell you about a detector, however many shapes you add? And who decides whether a detector that passes the sweep takes over from the rules? That is Exercise 16.
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24, outputs under `/tmp`): `sweep` with seeds 11 and 12, the `cases()` one-liner, and `tests/test_sweep.py` (2 passed, on the unmodified code). Outputs are copied from those runs.
-- Ran differently: the `FAN_SIZES` experiment was done by setting `blockpulse.sweep.FAN_SIZES` in memory and calling `run_sweep()`, because that session did not modify existing files. The 820 cases and the `fan_out,target,1000` line come from that run; the test file was not rerun with the edit in place.
-- Not run: anything on the recorded dataset, which is not in the repository. The recorded figures quoted above come from guide 06.

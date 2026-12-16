@@ -107,7 +107,3 @@ Then rerun the tests for this area:
 ## Question to carry forward
 
 Why does `process` record an incomplete transaction as an error instead of using zero? Think about what a row with `fee_sat` 0 and `n_out` 0 would look like to the rules in [Exercise 4](04_RULES_AS_DETECTOR.md), and whether anyone reading the table later could tell it from a real value.
-
-## What was run
-
-Verified on Linux on 2026-11-24: `synth-capture`, both `process` runs (all five output files had equal SHA-256 checksums across the two runs), the fixture run, the duplicated-line experiment, and `pytest tests/test_process.py` and `tests/test_features.py` (3 and 11 passed). The PowerShell commands `Get-FileHash`, `Copy-Item` and `Add-Content` were not run here; I used `sha256sum`, `cp` and shell append instead.

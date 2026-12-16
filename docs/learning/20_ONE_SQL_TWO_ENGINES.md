@@ -95,7 +95,3 @@ Read the failure, restore the line, and run them again.
 ## Question to carry forward
 
 Partitions follow `received_at` in UTC, and `capture_sessions` is partitioned by day only. A session that starts at 23:50 and ends at 00:40 writes transaction files into two `dt` folders but one session row. If you wanted "transactions per session-hour of coverage" for one day, which filters would prune correctly, and where could you silently lose the session row?
-
-## What was verified
-
-Run on 2026-11-24 on Linux against a fresh scratch lake, after `synth.py` began writing a full capture summary: all four `lake-query` commands (all succeeded), the custom `one_hour.sql`, and `pytest tests/test_analytics.py` (passed, unmodified). The guessed types without `hive_types` (`hour` VARCHAR, `dt` DATE) were observed by calling DuckDB's `read_parquet` directly on the scratch lake, not by editing `analytics.py`, so the exact test failure was not seen. **Not run:** anything in Athena or AWS. The Glue settings were read from the Terraform file; the AWS guide records that the saved queries ran against the real upload in October.

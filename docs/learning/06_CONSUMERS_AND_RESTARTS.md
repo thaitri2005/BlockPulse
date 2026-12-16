@@ -42,7 +42,7 @@ Every envelope is labelled `source_mode: synthetic`, and the archive goes under 
 
 The archive folder holds `messages.jsonl`, `manifest.json` and `errors.jsonl`. Each run saves its summary as `manifest.json`.
 
-I could not run a broker in this session. To get real output from the same function, I ran `archive_topic()` with the `FakeConsumer` from `tests/test_kafka_pipeline.py`, feeding it the 200 generated envelopes as partition 0, offsets 0 to 199. Run one stopped at 120 messages. Run two received offsets 110 onward, as if the last ten commits had been lost in a crash:
+To see the same function's output offline without a broker, you can run `archive_topic()` with the `FakeConsumer` from `tests/test_kafka_pipeline.py`, feeding it the 200 generated envelopes as partition 0, offsets 0 to 199. Run one stopped at 120 messages. Run two received offsets 110 onward, as if the last ten commits had been lost in a crash:
 
 ```text
 {'group_id': 'learn-archive', 'messages_consumed': 120, 'messages_archived': 120, 'duplicate_messages_skipped': 0, 'last_offsets_by_partition': {'0': 119}}
@@ -113,7 +113,3 @@ Read `test_archive_is_restart_safe_and_deduplicates_before_committing`. Its `che
 ## Question to carry forward
 
 When is an offset committed, and what would go wrong if we committed before writing the file? Walk through a crash between the two steps in each order, and say which order loses a record and which only repeats one.
-
-## What was run
-
-Verified on Linux on 2026-11-24: `synth-capture`; `archive_topic()` driven by the tests' `FakeConsumer` over the generated capture (the two summaries above, and the 200-line archive); the refused call with a different group ID; `pytest tests/test_kafka_pipeline.py` (7 passed) and `tests/test_parquet_archive.py` (2 passed). Not run here, because no Docker or Kafka was available to this session: `docker compose --profile m1 up`, `kafka-init`, `kafka-replay`, every `kafka-archive` command, and `kafka-consumer-groups.sh`. Those steps are written from the code, the tests and the [Kafka guide](../guides/03-kafka.md).

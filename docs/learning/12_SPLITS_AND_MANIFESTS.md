@@ -113,8 +113,3 @@ Then rerun the tests for this module:
 ## Question to carry forward
 
 A chronological split by session stops a model being tested on rows it trained on. It does not make the test split representative: guide 06 notes the first test split was one ten-minute window. What can a split with one short test window prove, and what can it not? Bring that question to Exercise 14, where the threshold moves between calibration and test.
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24, outputs under `/tmp`): every command above, with `cp -r` and a one-byte append in place of `Copy-Item` and `Add-Content`. Outputs are copied from those runs. `tests/test_dataset.py`: 3 passed. Also confirmed that `build-dataset` on generated sessions alone stops with `At least 3 usable sessions are needed for train/calibration/test`.
-- Not run: the PowerShell forms of the copy and append, and anything on the recorded dataset, which is not in the repository.

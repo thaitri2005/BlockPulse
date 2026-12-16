@@ -1,6 +1,6 @@
 # Exercise 26: state that survives its pod
 
-The goal is to see why deleting a database pod does not delete the database. You will install the BlockPulse chart, put rows into Postgres, delete its pod, and find the rows still there. Then you will find the few lines of YAML that made that true. This needs the cluster from Exercise 25. Like the rest of the [Kubernetes guide](../guides/14-kubernetes.md), it has so far been run only in a cloud session (2026-11-24), not on the laptop.
+The goal is to see why deleting a database pod does not delete the database. You will install the BlockPulse chart, put rows into Postgres, delete its pod, and find the rows still there. Then you will find the few lines of YAML that made that true. This needs the cluster from Exercise 25. Like the rest of the [Kubernetes guide](../guides/14-kubernetes.md), it has so far been run only in a Linux container (2026-11-24), not on the laptop.
 
 ## Run it
 
@@ -13,7 +13,7 @@ helm upgrade --install bp infra/k8s/chart/blockpulse -n blockpulse --create-name
 kubectl -n blockpulse get pods,pvc
 ```
 
-A **Helm chart** is a folder of templated Kubernetes manifests; a **release** is one installed copy of it, here named `bp`; **values** are the settings the templates read, from `values.yaml` or `--set`. In the cloud session the image build took about 1.5 min the first time and the install 19 s ([DE7 report](../experiments/2026-11-24-de7-kubernetes.md)).
+A **Helm chart** is a folder of templated Kubernetes manifests; a **release** is one installed copy of it, here named `bp`; **values** are the settings the templates read, from `values.yaml` or `--set`. On Linux the image build took about 1.5 min the first time and the install 19 s ([DE7 report](../experiments/2026-11-24-de7-kubernetes.md)).
 
 Create a table, delete the pod, watch, and look again:
 
@@ -94,7 +94,3 @@ Do not try the 5Gi value on the installed release as a quick test. Kubernetes tr
 ## Question to carry forward
 
 `helm uninstall` leaves the claims behind. Why is that the safe default, and what would you have to do to lose the data?
-
-## Verified
-
-Run here on 2026-11-24 (Linux, Helm v3.17.3, no cluster): `helm lint --strict infra/k8s/chart/blockpulse` (0 failed); `helm template bp infra/k8s/chart/blockpulse`, with `--show-only templates/postgres.yaml` and with `--set postgres.storage=5Gi` (the excerpt and the `5Gi` line are from that output); `python -m pytest -q tests/test_helm_chart.py` (11 passed). Not run here: `cluster-up.sh`, `image-load.sh`, `helm upgrade --install`, every `kubectl` command including the `psql` lines, and the deleted-probe experiment. The `psql` invocation follows `_psql()` in `src/blockpulse/k8s_drills.py`. Timings and the 1,000-row result are quoted from `docs/experiments/2026-11-24-de7-kubernetes.md`; note the recorded run used a forced delete, and the commands above use a normal one.

@@ -101,8 +101,3 @@ Then rerun the tests:
 ## Question to carry forward
 
 The test rate tells you whether the alert volume carried over. It cannot tell you whether the flagged rows deserved a look. What is the smallest set of independent labels that would turn one of these numbers into a measurement? See the [review rubric](../guides/02-structural-rules.md#review-rubric). Until then, Exercise 15 tries a different route: shapes whose expected answer you define yourself.
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24, outputs under `/tmp`): `evaluate-iforest` at budgets 25, 50 and 3, the `choose_threshold` one-liner, and `tests/test_evaluate.py` (3 passed). Outputs are copied from those runs. Detector IDs are left out because they depend on file checksums that differ on Windows (see Exercise 12).
-- Not run: anything on the recorded dataset, which is not in the repository. The recorded figures quoted above come from guide 06 and the first evaluation report.

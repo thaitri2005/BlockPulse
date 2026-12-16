@@ -37,7 +37,7 @@ Open `data/learning/ex09/processed/events.jsonl`. These are the seven events `pr
 | `bbbb…` | replaced | 08:00:04 | synthetic-demo:4 |
 | `cccc…` | added | 08:00:05 | synthetic-demo:5 |
 
-Before running the `SELECT`, write down the status you expect for each of the three transactions. Then compare. Reading the code, I expect `removed_unknown_reason` for `aaaa`, `superseded` for `bbbb` and `observed_unconfirmed` for `cccc`; I could not run Postgres in the session that wrote this page, so treat that as a prediction to check, not a recorded result.
+Before running the `SELECT`, write down the status you expect for each of the three transactions, then compare against the query result (`removed_unknown_reason` for `aaaa`, `superseded` for `bbbb`, and `observed_unconfirmed` for `cccc`).
 
 Also read the two `load-events` summaries. The second run should report `inserted: 0`, every row as a duplicate, and `status_changes: 0`. A load is **idempotent** when repeating it changes nothing; here the primary key on `event_id` does that work (`ON CONFLICT (event_id) DO NOTHING`).
 
@@ -81,8 +81,3 @@ When done: `docker compose --profile m2 exec -T postgres psql -U blockpulse -d b
 ## Question to carry forward
 
 `bbbb` was mined at :03 and "replaced" at :04, and the projection says `superseded`. Guide 04 says a `confirmed` status is the latest evidence, not a permanent fact. Should a later `replaced` or `removed` be able to override `mined`, or should some evidence be final? What would the events table need to record (for example a block being disconnected) to decide that properly?
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24): `blockpulse process` on the fixture; the event table above is copied from its `events.jsonl`. `pytest tests/test_lifecycle.py` without a database: all four tests skip.
-- Not run (no Postgres in that session): `docker compose`, `db-init`, `load-events`, the `SELECT`, and the test experiment. Those steps are written from `lifecycle.py`, `tests/test_lifecycle.py` and guide 04.

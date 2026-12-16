@@ -95,7 +95,3 @@ Restore the line and run them again (3 tests should pass).
 ## Question to carry forward
 
 The guide's limits section says a 5-second batch per partition makes many small Parquet files under live traffic, and suggests compacting each hour after it closes. A compacted file would no longer be named after an offset. What would `_remove_replayed()` need to know to stay correct once compaction exists, and when is an hour safe to compact?
-
-## What was verified
-
-Run on 2026-11-24 on Linux, offline: `pytest tests/test_stream_lake.py` (3 passed) and the demo script above against a scratch root, with the output quoted. The final stream lake was compared with the batch lake from exercise 19 on `txid`, `fee_sat` and `is_flagged` and matched. The `start == first` numbers come from replacing `_remove_replayed` in memory for one run, not from editing the file, so the failing test was not observed. **Not run:** `blockpulse kafka-lake`, Kafka, Prometheus or anything else in Docker. Everything about a real broker (group rebalances, commit failures, lag) is described from the code and the guide's recorded run, not from this session.

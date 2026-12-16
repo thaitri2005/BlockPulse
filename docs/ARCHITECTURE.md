@@ -191,7 +191,7 @@ Elsewhere:
 - Postgres is a serving copy on one 512 MB container. Incremental loads slow down as the random-keyed `lifecycle_events` index outgrows memory, so large backfills use `serving-rebuild` ([04](guides/04-postgres-api-dashboard.md#two-ways-data-gets-in)).
 - The Kafka-to-Parquet archive writes one file per message (built for restart clarity); the lake is the right-sized store.
 - The Helm chart does not include Airflow. Compaction is scheduled in the cluster (a CronJob) but not under Compose, where it is run by hand.
-- Kubernetes has run only on generated traffic: in a cloud session, and in CI, which creates a cluster and runs one pod-kill drill on every push.
+- Kubernetes has run only on generated traffic: in a Linux container environment and in CI, which creates a cluster and runs one pod-kill drill on every push.
 - The dataset is final (2.65 million transactions; decision D32). Results on it will not be extended by further collection.
 - `cli.py` dispatches every command from one long function. It works and is tested, but it is the first thing to restructure if commands keep being added.
 - A design review on 2026-11-24 fixed two weaknesses in place and recorded why the others stay ([report](experiments/2026-11-24-design-review.md)).

@@ -889,7 +889,7 @@ Deploy the reduced stack, verify policies, inject network faults, and replay eno
 
 Provision the chosen small profile, run one bounded experiment, collect measurements, tear it down, and record actual expense. Done includes teardown verification and billing review. A larger managed-service comparison is a separate extension.
 
-**E3a, pulled forward (2026-10-15):** the first AWS experiment is the data collector for the M3 rerun ([decision D16](#19-decision-register)). Status: built and verified offline (Terraform tests, Amazon Linux 2023 container rehearsals, CI configured); waiting for the owner to deploy. Done when it has run, the data is downloaded, everything is destroyed, and the actual cost is in the worksheet in Section 15.2.
+**E3a, pulled forward (2026-10-15):** the first AWS experiment is the data collector for the M3 rerun ([decision D16](#19-decision-register)). Status: built and verified offline (Terraform tests, Amazon Linux 2023 container rehearsals, CI configured); ready for manual deployment. Done when it has run, the data is downloaded, everything is destroyed, and the actual cost is in the worksheet in Section 15.2.
 
 ## 17. Verification and definition of done
 
@@ -935,7 +935,7 @@ This tree is a target structure for later phases. **As built (2026-10-15)**, the
 
 ```text
 BlockPulse/
-  README.md  CLAUDE.md  compose.yaml  pyproject.toml
+  README.md  compose.yaml  pyproject.toml
   .github/workflows/ci.yml        # tests, Terraform checks, container rehearsals
   docs/                           # plan, architecture, milestone guides, AWS runbook, experiments/, learning/
   src/blockpulse/                 # flat package: capture, process, features, rules, Kafka, Postgres, API, ML, collector
@@ -1062,9 +1062,9 @@ If scope must shrink, cut in this order: managed-service comparisons, AWS, entit
 
 | Milestone | Status | Evidence / next action |
 | --- | --- | --- |
-| Project reference | Maintained | This document, README, and [CLAUDE.md](../../CLAUDE.md) working notes |
+| Project reference | Maintained | This document and README |
 | M0: source and hardware validation | Complete (bounded local prototype) | [Connectivity](../experiments/2026-10-08-source-connectivity.md) and [validation](../experiments/2026-10-09-phase0-phase1-validation.md): ten-minute capture with 402 messages and 6,983 events; all four lifecycle types; byte-identical replay; host snapshot; reconnect gaps recorded |
-| M1: ingest/archive/replay | Complete (local) | [M1 guide](../guides/03-kafka.md): capture-to-Kafka, saved-data replay, bounded REST enrichment, JSONL + Parquet archives, restart safety; 402-message replay reproduced 2,732 features exactly. **Open:** live `capture-kafka` from the user's own shell (the agent runtime was blocked from the public WebSocket) |
+| M1: ingest/archive/replay | Complete (local) | [M1 guide](../guides/03-kafka.md): capture-to-Kafka, saved-data replay, bounded REST enrichment, JSONL + Parquet archives, restart safety; 402-message replay reproduced 2,732 features exactly. **Open:** live `capture-kafka` smoke test against the public WebSocket |
 | M2: features/baseline/API | Complete (local) | [M2 guide](../guides/04-postgres-api-dashboard.md): Postgres store with duplicate-safe loads, lifecycle projection, read-only API, Grafana dashboard, `trace` command, offline demo script. Real capture reproduced exactly: 2,732 scores (73 flagged), 6,983 events, 6,259 transactions. **Not done from the M2 list:** a streaming feature/score worker (offline path only), `source_gaps`/`evaluation_runs`/`alerts` tables, and labeled evaluation (M3) |
 | M3: ML/evaluation | Complete (local) | [M3 report](../guides/06-ml-evaluation.md): manifest, Isolation Forest, calibrated threshold, held-out test, 780-case synthetic sweep, detector bundles with registry and gate, and a reproduction script. Rules remain champion; the model is a registered challenger. Calibration and test are single 10-minute windows and there are no labels, so conclusions are limited to detector behavior |
 | M4: reliable local release | Not started | Next. Starts with a clean pinned environment, then the live Kafka smoke test and failure experiments |

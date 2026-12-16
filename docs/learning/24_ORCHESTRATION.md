@@ -72,7 +72,3 @@ A second, paper experiment: `screen` has `retries=6`. Write down the six delays 
 ## Question to carry forward
 
 The lock's takeover rule compares the host name and asks whether the process still exists. Inside Docker, what is the host name of the Airflow container, and what happens to it when the container is recreated? If a task dies holding the lock and the container is then rebuilt, which of the two rules frees the lock, and how long are retries refused?
-
-## Verified
-
-Run here on 2026-11-24 (Linux, `.venv/bin/python`): `python -m pytest -q tests/test_airflow_dag.py` (2 passed); the experiment, applied to a scratch copy of the DAG file with the test pointed at the copy (`test_dag_order_retries_and_pool` raised `AssertionError`, the command test still passed); `python -m blockpulse --help`. The DAG file, `_Lock` and `compose.yaml` were read. Not run here: every `docker compose` and `airflow` command, the UI, and the backfill. Row counts and the failure descriptions are quoted from guide 13 (results dated 2026-10-20).

@@ -152,7 +152,3 @@ A row check does not change the columns, so `lake_schema.json` stays as it is. Y
 ## Question to carry forward
 
 On the 94 recorded sessions the gate quarantined 0 of 8,499,067 rows. Does that mean the gate is unnecessary? What would `_quarantine/` have told you, and how soon, if a change to `features.py` had started producing a negative fee?
-
-## What was verified
-
-Run on 2026-11-24 on Linux with a fresh scratch root, after `synth.py` began writing a full capture summary: both `synth-capture` commands, `process-pending` (0 rows quarantined in all three tables), the file listing, sizes and quality report quoted above, `break_one_row.py` on a copy followed by `process-pending` (1 row quarantined for `amounts_nonnegative`, 7,999 written), the rebuild with identical SHA-256 before and after, and `pytest tests/test_lake.py`. The `fee_rate_plausible` counts come from adding the check in memory and calling `build_session()` on a copy of the scratch root, not from editing `lake.py`. The PowerShell forms (`Copy-Item`, `Get-FileHash`, `Remove-Item`) were not run; their Linux equivalents were.

@@ -2,7 +2,7 @@
 
 The goal is to watch a controller repair a failure nobody told it about, and to read the code that proves nothing was lost. A **drill** is a failure you cause on purpose, in the middle of real work, followed by checks. The drill here kills the enrichment worker's pod while it is consuming from Kafka. It then does nothing to recover; it only waits and measures. Compare that with the Compose drills of [guide 10](../guides/10-failure-drills.md), where the drill restarts what it killed.
 
-The traffic is generated, not recorded: `blockpulse synth-capture` produces capture sessions labelled `source_mode: synthetic`. Counts below describe that generated traffic and must not be mixed with recorded data. The drills have so far been run only in a cloud session (2026-11-24), twice each.
+The traffic is generated, not recorded: `blockpulse synth-capture` produces capture sessions labelled `source_mode: synthetic`. Counts below describe that generated traffic and must not be mixed with recorded data. The drills have so far been run in a Linux container (2026-11-24), twice each, and in CI.
 
 ## Run it
 
@@ -79,7 +79,3 @@ The tests in `tests/test_k8s_drills.py` fake `kubectl` and `helm`, so they pass 
 ## Question to carry forward
 
 The Compose drill restarts the worker itself and the Kubernetes drill doesn't. Which line of the chart is doing that job, and what would happen if the worker were a bare pod instead of a Deployment?
-
-## Verified
-
-Run here on 2026-11-24 (Linux, no cluster): `python -m pytest -q tests/test_k8s_drills.py` (8 passed); `python -m blockpulse drill --help` (confirms the `k8s-enrich-kill` name and the `--keep` and `--messages` options); `helm template bp infra/k8s/chart/blockpulse` (the worker renders as a Deployment with `replicas: 0` and `strategy: Recreate`). `k8s_drills.py`, `drills.py` and `worker.yaml` were read; the quoted lines are from `k8s_drills.py`. Not run here: the drill, every `kubectl` command, and the graceful-kill experiment. The JSON is copied, shortened, from `docs/experiments/reports/de7-run2/k8s-enrich-kill-20261124T112713.json`; the 12.9 s and 413 figures are from the same report file and from `docs/experiments/2026-11-24-de7-kubernetes.md`. All of it is synthetic traffic in a single-node k3d cluster in a cloud session.

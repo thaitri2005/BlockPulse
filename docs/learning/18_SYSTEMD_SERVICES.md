@@ -88,7 +88,3 @@ Put the line back, then rerun the collector tests:
 ## Question to carry forward
 
 `blockpulse-deadline.timer` checks every 15 minutes whether the deadline has passed, and [`deadline-check.sh`](../../infra/aws/instance/deadline-check.sh) then stops the capture, runs one last process-and-upload, and powers off. Why is the capture stopped *before* the final upload, and what would be lost if the order were reversed?
-
-## What was verified
-
-Run on 2026-11-24 on Linux, in a fresh scratch root (and again after `synth.py` began writing a full capture summary): `synth-capture`, `process-pending` twice (the second returned empty `sessions`), the hand-written lock (refused, exit code 1), and `pytest tests/test_collector.py` (passed, with the one Postgres test skipped). `systemd-analyze security --offline=true` on both service files, with systemd 255, rated each 1.3 "OK"; the AWS guide records 1.4 for the capture service on Amazon Linux 2023, and scores differ between systemd versions. **Not run here:** `systemctl` anything, `run_container_tests.sh` and `systemd_e2e.sh` (they need Docker), and the experiment of deleting `SuccessExitStatus=130`. The stop sequence in "Read one unit file" was traced by reading the code and the end-to-end script, not by stopping a live service.

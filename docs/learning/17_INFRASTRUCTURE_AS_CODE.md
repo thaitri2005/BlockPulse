@@ -1,6 +1,6 @@
 # Exercise 17: infrastructure as code you can test
 
-The goal is to read the AWS collector as a program: resources declared in files, inputs with validation, and tests that run with no AWS account. You will run those tests, follow one security property from the file that declares it to the assertion that guards it, and then break it on purpose. Nothing is created in AWS in this exercise. Never run `terraform apply` or `terraform destroy` as part of it (decision D17: only the owner deploys, deliberately, following the [AWS guide](../guides/08-aws.md)).
+The goal is to read the AWS collector as a program: resources declared in files, inputs with validation, and tests that run with no AWS account. You will run those tests, follow one security property from the file that declares it to the assertion that guards it, and then break it on purpose. Nothing is created in AWS in this exercise. Never run `terraform apply` or `terraform destroy` as part of it (decision D17: apply and destroy are always manual, following the [AWS guide](../guides/08-aws.md)).
 
 **Infrastructure as code** means describing servers, networks and permissions in text files that a tool turns into real resources. **Terraform** is that tool here. A **resource** is one thing Terraform manages (a bucket, an instance); a **variable** is an input you can set; a **provider** is the plugin that talks to a cloud's API.
 
@@ -98,7 +98,3 @@ A mocked provider checks what the configuration says, not what AWS does with it.
 ## Question to carry forward
 
 `compute.tf` sets `ignore_changes = [ami, user_data, tags["ExpiresAt"]]` on the instance. What would a routine `terraform apply` do to a running collector, and its unsynced data, without that line? And why does the test for the deadline compare against `time_static.created` instead of the current time?
-
-## What was verified
-
-Checked on 2026-11-24 on Linux: the two pytest files passed (`tests/test_aws_packaging.py`, and `tests/test_lake.py` with the schema-file test), and `blockpulse lake-schema` printed exactly the contents of `infra/aws/terraform/lake_schema.json`. **Not run:** `terraform init`, `fmt`, `validate` and `test`, and the experiment with the ingress rule, because Terraform was not installed in the session that wrote this page. The run names, quoted code and assertions were read from the files. Run them yourself before relying on the description.

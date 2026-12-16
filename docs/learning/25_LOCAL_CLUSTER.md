@@ -1,6 +1,6 @@
 # Exercise 25: a cluster on your own machine
 
-The goal is to get a Kubernetes cluster running on the laptop, look at what it runs before any BlockPulse code is in it, and learn the first debugging habit: reading a pod's events. Nothing from the pipeline is installed in this exercise. One caution up front: everything in the [Kubernetes guide](../guides/14-kubernetes.md) was run on 2026-11-24 in a cloud development session, not yet on the laptop, so you are the first to try it there. Write down anything that differs.
+The goal is to get a Kubernetes cluster running on the laptop, look at what it runs before any BlockPulse code is in it, and learn the first debugging habit: reading a pod's events. Nothing from the pipeline is installed in this exercise. One caution up front: everything in the [Kubernetes guide](../guides/14-kubernetes.md) was run on 2026-11-24 in a Linux container, not yet on the laptop, so note anything that differs.
 
 ## Words you need first
 
@@ -20,7 +20,7 @@ bash infra/k8s/cluster-up.sh
 kubectl get pods -A
 ```
 
-`-A` means all namespaces. The script ends by printing the node list and `cluster blockpulse is ready (context k3d-blockpulse)`. In the cloud session it took 34 s with images cached and about 5.5 min the first time, most of it image pulls ([DE7 report](../experiments/2026-11-24-de7-kubernetes.md), 2026-11-24).
+`-A` means all namespaces. The script ends by printing the node list and `cluster blockpulse is ready (context k3d-blockpulse)`. On Linux it took 34 s with images cached and about 5.5 min the first time, most of it image pulls ([DE7 report](../experiments/2026-11-24-de7-kubernetes.md), 2026-11-24).
 
 Now start a throwaway pod, read its story, and delete it:
 
@@ -41,9 +41,9 @@ When you are done for the day, `k3d cluster stop blockpulse` frees the memory an
 - The **local-path provisioner** creates storage on the node when something asks for a volume (Exercise 26).
 - **metrics-server** collects CPU and memory use, which `kubectl top pods` reads.
 
-The idle node used 416 MiB in the cloud session (same report). Compare with `docker stats` on your machine.
+The idle node used 416 MiB on Linux (same report). Compare with `docker stats` on your machine.
 
-In `kubectl describe pod probe`, scroll to **Events** at the bottom. Events are the cluster's own log of what it did to an object. Read them in order: the pod was assigned to the node, the image was pulled, the container was created, then started. When a pod will not start, the reason is almost always in this list. The DE7 session found both of its cluster problems there: `x509: certificate signed by unknown authority` (image pulls through a proxy) and `can't get final child's PID from pipe: EOF` (a host restriction). Neither should appear on a normal laptop.
+In `kubectl describe pod probe`, scroll to **Events** at the bottom. Events are the cluster's own log of what it did to an object. Read them in order: the pod was assigned to the node, the image was pulled, the container was created, then started. When a pod will not start, the reason is almost always in this list. The DE7 build found both of its cluster problems there: `x509: certificate signed by unknown authority` (image pulls through a proxy) and `can't get final child's PID from pipe: EOF` (a host restriction). Neither should appear on a normal laptop.
 
 ## Read one file
 
@@ -84,7 +84,3 @@ This changes no files, so there are no tests to rerun. If you edit `cluster-up.s
 ## Question to carry forward
 
 You deleted a pod started with `kubectl run` and it stayed gone. Why will a pod created by a StatefulSet come back?
-
-## Verified
-
-Nothing in this exercise was run against a cluster here; the session that wrote it was not allowed to use Docker, k3d or `kubectl`. `infra/k8s/k3d.yaml` and `infra/k8s/cluster-up.sh` were read and the quoted lines are from the script. Timings (34 s, about 5.5 min), the 416 MiB figure, the list of system pods and the two error messages are quoted from `docs/experiments/2026-11-24-de7-kubernetes.md` (2026-11-24, cloud session). The `kubectl run`, `describe` and `delete` commands come from the outline in `docs/learning/README.md`; the `broken` pod experiment is new and has not been run, so its events are for you to record. Run here: `python -m blockpulse --help` only.

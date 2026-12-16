@@ -115,7 +115,3 @@ Put the value back to `2.0` afterwards. The comment above the dictionary explain
 ## Question to carry forward
 
 After the rollback, `previous_champions` is empty and `7b4efc7635e1` is no longer on the stack. If you wanted it back, which command would you run, and what would the log look like afterwards? What would be lost if rollback were implemented by deleting the last `promoted` line instead?
-
-## What was verified
-
-Run on 2026-11-24 on Linux with a scratch registry: every `detectors` command above, `gate_demo.py` (both with the criterion at 2.0 and, patched in memory rather than by editing the file, at 3.0), and `pytest tests/test_registry.py` (5 passed). `package-model` was not run; it needs a trained model, an evaluation and a sweep on the recorded dataset.

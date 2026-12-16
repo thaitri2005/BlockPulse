@@ -104,7 +104,3 @@ Then rerun the two test files from "Run it".
 ## Question to carry forward
 
 Why must adding more enrichment workers not increase the request rate to the public API? Then look at where the limiter's state lives: `self.requests` and `self.last_request_at` belong to one `RateLimitedEnricher` object in one process. What would two workers started side by side actually do, and where would a shared limit have to live?
-
-## What was run
-
-Verified on Linux on 2026-11-24: `pytest tests/test_enrichment.py` (5 passed) and `tests/test_kafka_workers.py` (6 passed), and the offline script with `max_requests` 2 and 3 and with `"aba"` (the Python was run from a shell here-document, not from PowerShell; the `"aba"` output is left out so you can predict it). Not run here, because no Docker or Kafka was available to this session: `docker compose --profile m1 up`, `kafka-init`, `kafka-replay` and `kafka-enrich`. The statement that the generated capture needs no HTTP request comes from reading `process()`, not from a broker run. No request was made to the public API.

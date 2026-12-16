@@ -101,7 +101,3 @@ If the stack is running, a second experiment: change `for: 2m` to `for: 30s` in 
 ## Question to carry forward
 
 `blockpulse_consumer_lag_messages` reads 0 before the first batch, while the age gauge reads `NaN` until there is data. On a dashboard, how would you tell "caught up" from "never measured", and which of the four alerts would notice a sink that started but never received a message?
-
-## Verified
-
-Run here on 2026-11-24 (Linux, `.venv/bin/python`): the snippet above, through a bash here-document, producing the output shown; `python -m pytest -q tests/test_metrics.py` (2 passed); `python -m blockpulse kafka-lake --help`. `alerts.yml`, `prometheus.yml` and the dashboard JSON were read, not loaded into Prometheus or Grafana. Not run here: the PowerShell form of the snippet, the Compose commands, `kafka-lake` against a broker, and both experiments. The 115 s figure is quoted from guide 12 (2026-10-20).

@@ -102,8 +102,3 @@ Then rerun the tests:
 ## Question to carry forward
 
 The model scores a row by how easily it is separated from the training rows. If Tuesday's traffic is ordinary but different from the training days (lower fees, say), what happens to Tuesday's scores? Whose job is it to notice: the model's, or the threshold's? Exercise 14 starts there.
-
-## What was run for this page
-
-- Ran (Linux, 2026-11-24, outputs under `/tmp`, Python 3.12.3, scikit-learn 1.5.0): `train-iforest` with seeds 7 and 8, both one-liners, a second `train-iforest` into the existing folder (refused with `File exists`), and `tests/test_model.py` (3 passed). Outputs are copied from those runs; on Windows expect small differences at most, and different IDs (see Exercise 12).
-- Not run: anything on the recorded dataset, which is not in the repository. The recorded figures are those in guide 06.
