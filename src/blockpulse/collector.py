@@ -22,7 +22,7 @@ import socket
 import subprocess
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from websockets.asyncio.client import connect
@@ -73,11 +73,11 @@ class Layout:
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def session_name(prefix: str, moment: datetime) -> str:
-    name = f"{prefix}-{moment.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}"
+    name = f"{prefix}-{moment.astimezone(UTC):%Y%m%dT%H%M%SZ}"
     if not name.startswith(SESSION_PREFIX):
         raise ValueError(f"session names must start with {SESSION_PREFIX!r} so processing can find them; got {name!r}")
     return name
@@ -287,7 +287,7 @@ class _Lock:
                 return self
             except FileExistsError:
                 if not self._stale():
-                    raise CollectorError(f"another processor holds {self.path}")
+                    raise CollectorError(f"another processor holds {self.path}") from None
                 self.path.unlink(missing_ok=True)
         raise CollectorError(f"could not take {self.path}")
 

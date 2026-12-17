@@ -2,10 +2,13 @@
 
 import base64
 import json
+import threading
+import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from psycopg.rows import dict_row
 
 from blockpulse import db
@@ -34,18 +37,49 @@ def decode_cursor(cursor: str) -> tuple[datetime, int]:
         if type(score_id) is not int:
             raise ValueError
         return datetime.fromisoformat(received_at), score_id
-    except (ValueError, TypeError, UnicodeError):
-        raise HTTPException(status_code=422, detail="cursor is not valid; use the next_cursor value from a previous response")
+    except (ValueError, TypeError, UnicodeError) as error:
+        raise HTTPException(status_code=422, detail="cursor is not valid; use the next_cursor value from a previous response") from error
 
 
-def create_app(dsn: str | None = None) -> FastAPI:
+def create_app(dsn: str | None = None, *, status_ttl: float = 15.0, statement_timeout_ms: int = 5000) -> FastAPI:
+    pool = db.ConnectionPool(dsn, read_only=True, statement_timeout_ms=statement_timeout_ms)
+    status_lock = threading.Lock()
+    status_cache: dict[str, object] = {"expires_at": 0.0, "payload": None}
+    try:
+        from blockpulse.metrics import ApiMetrics
+        api_metrics = ApiMetrics()
+    except ImportError:
+        api_metrics = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            pool.close()
+
     app = FastAPI(
         title="BlockPulse", version="0.1.0",
         description="Read-only view of stored transaction scores. " + INTERPRETATION,
+        lifespan=lifespan,
     )
 
+    @app.middleware("http")
+    async def record_metrics(request: Request, call_next):
+        started = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            if api_metrics is not None:
+                route = request.scope.get("route")
+                route_path = getattr(route, "path", None) or "unmatched"
+                api_metrics.observe(request.method, route_path, status_code, time.perf_counter() - started)
+
     class LazyConnection:
-        """Opens the read-only connection on first query, so bad input is rejected before touching the database."""
+        """Acquires a pooled read-only connection on first query, so bad input is rejected before touching the database."""
 
         def __init__(self):
             self._conn = None
@@ -53,16 +87,16 @@ def create_app(dsn: str | None = None) -> FastAPI:
         def execute(self, *args):
             if self._conn is None:
                 try:
-                    self._conn = db.connect(dsn)
+                    self._conn = pool.acquire()
                 except Exception as error:
-                    raise HTTPException(status_code=503, detail=f"database unavailable: {type(error).__name__}")
+                    raise HTTPException(status_code=503, detail=f"database unavailable: {type(error).__name__}") from error
                 self._conn.row_factory = dict_row
-                self._conn.read_only = True
             return self._conn.execute(*args)
 
         def close(self):
             if self._conn is not None:
-                self._conn.close()
+                pool.release(self._conn)
+                self._conn = None
 
     def connection():
         lazy = LazyConnection()
@@ -87,6 +121,13 @@ def create_app(dsn: str | None = None) -> FastAPI:
     def readyz(conn: Conn):
         conn.execute("SELECT 1")
         return {"status": "ready"}
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics():
+        if api_metrics is None:
+            raise HTTPException(status_code=501, detail="prometheus-client is not installed")
+        payload, content_type = api_metrics.render()
+        return Response(content=payload, media_type=content_type)
 
     @app.get("/tx/{txid}")
     def get_transaction(conn: Conn, txid: Annotated[str, Path(pattern=TXID_PATTERN)]):
@@ -151,7 +192,11 @@ def create_app(dsn: str | None = None) -> FastAPI:
         return {"detectors": rows, "note": "Rules are uncalibrated and have no independent labels."}
 
     @app.get("/pipeline/status")
-    def pipeline_status(conn: Conn):
+    def pipeline_status(conn: Conn, refresh: bool = False):
+        if status_ttl > 0 and not refresh:
+            with status_lock:
+                if status_cache["payload"] is not None and time.monotonic() < status_cache["expires_at"]:
+                    return status_cache["payload"]
         counts = conn.execute(
             "SELECT (SELECT count(*) FROM transactions) AS transactions, "
             "(SELECT count(*) FROM scores) AS scores, (SELECT count(*) FROM scores WHERE is_flagged) AS flagged, "
@@ -162,10 +207,15 @@ def create_app(dsn: str | None = None) -> FastAPI:
         statuses = conn.execute(
             "SELECT lifecycle_status, count(*) AS count FROM transactions GROUP BY 1 ORDER BY 2 DESC"
         ).fetchall()
-        return {
+        payload = {
             **counts, "transactions_by_status": statuses,
             "note": "Counts describe loaded data only; they say nothing about live freshness or full mempool coverage.",
         }
+        if status_ttl > 0:
+            with status_lock:
+                status_cache["payload"] = payload
+                status_cache["expires_at"] = time.monotonic() + status_ttl
+        return payload
 
     return app
 
@@ -173,4 +223,5 @@ def create_app(dsn: str | None = None) -> FastAPI:
 def create_default_app() -> FastAPI:
     """Entry point for `uvicorn --factory blockpulse.api:create_default_app`."""
     return create_app()
+
 

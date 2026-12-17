@@ -16,11 +16,12 @@ rebuild refuses to continue if the regenerated rule IDs differ from the lake's f
 """
 
 import gzip
+import hashlib
 import json
 import time
 from pathlib import Path
 
-from blockpulse import db
+from blockpulse import db, lifecycle, results
 from blockpulse.detector import RULESET_VERSION, DetectorConfig, screen_transaction
 from blockpulse.features import FEATURE_NAMES
 
@@ -64,11 +65,51 @@ def _jsonl(path: Path):
                 yield json.loads(line)
 
 
-def _signals(features: dict, expected_rule_ids: list[str], where: str) -> tuple[str, int, bool]:
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def session_map(root: Path) -> dict[str, str]:
+    """Map raw capture run_id -> capture folder name from `<root>/raw/*/summary.json` and lake metadata."""
+    mapping: dict[str, str] = {}
+    raw_root = root / "raw"
+    if raw_root.is_dir():
+        for directory in sorted(raw_root.iterdir()):
+            summary_path = directory / "summary.json"
+            if not directory.is_dir() or not summary_path.is_file():
+                continue
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            run_id = summary.get("run_id")
+            if isinstance(run_id, str) and run_id:
+                mapping[run_id] = directory.name
+    sessions_dir = root / "lake" / "capture_sessions"
+    if sessions_dir.is_dir():
+        import pyarrow.parquet as pq
+        for path in sorted(sessions_dir.rglob("*.parquet")):
+            table = pq.read_table(path, columns=["run_id", "session"])
+            for run_id, session in zip(table.column("run_id").to_pylist(), table.column("session").to_pylist()):
+                if isinstance(run_id, str) and run_id and isinstance(session, str) and session:
+                    mapping.setdefault(run_id, session)
+    return mapping
+
+
+def _signals(features: dict, expected_rule_ids: list[str], where: str,
+             ruleset_version: str = RULESET_VERSION) -> tuple[str, int, bool]:
+    expected = list(expected_rule_ids or [])
+    if ruleset_version != RULESET_VERSION:
+        signals = [{"rule_id": rule_id, "explanation": f"Recorded by {ruleset_version}"} for rule_id in expected]
+        return json.dumps(signals), len(signals), bool(signals)
     result = screen_transaction(features, DetectorConfig())
     rule_ids = [s["rule_id"] for s in result["signals"]]
-    if rule_ids != list(expected_rule_ids):
-        raise ValueError(f"{where}: regenerated rule IDs {rule_ids} differ from the stored {list(expected_rule_ids)}")
+    if rule_ids != expected:
+        raise ValueError(f"{where}: regenerated rule IDs {rule_ids} differ from the stored {expected}")
     return json.dumps(result["signals"]), result["signal_count"], result["is_flagged"]
 
 
@@ -90,26 +131,58 @@ def _fallback_events_file(screened: Path) -> Path | None:
     return None
 
 
-def rebuild_serving(root: Path, dsn: str | None = None, *, lake_dir: Path | None = None) -> dict:
+def _discover_lake_files(lake_path: Path) -> list[tuple[str, Path, str]]:
+    """Return sorted (table_name, full_path, relative_posix_path) across streamed/batch serving tables."""
+    found: list[tuple[str, Path, str]] = []
+    for table_name in ("transactions", "lifecycle_events"):
+        table_dir = lake_path / table_name
+        if not table_dir.is_dir():
+            continue
+        for path in sorted(table_dir.rglob("*.parquet")):
+            found.append((table_name, path, path.relative_to(lake_path).as_posix()))
+    return found
+
+
+def _record_watermarks(pg, lake_key: str, records: list[tuple[str, str, str, int]]) -> None:
+    if not records:
+        return
+    with pg.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO serving_synced_files (lake_source, table_name, file_path, file_sha256, rows_loaded) "
+            "VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (lake_source, table_name, file_path) DO UPDATE SET "
+            "file_sha256 = EXCLUDED.file_sha256, rows_loaded = EXCLUDED.rows_loaded, synced_at = now()",
+            [(lake_key, table_name, rel_path, digest, rows_loaded)
+             for table_name, rel_path, digest, rows_loaded in records],
+        )
+
+
+def rebuild_serving(root: Path, dsn: str | None = None, *, lake_dir: Path | None = None,
+                    resolve_sessions: bool = False) -> dict:
     """Rebuild scores, transactions and lifecycle_events from the lake (plus older sessions' files) and swap them in.
 
     `lake_dir` points the rebuild at another lake folder with the same tables, in practice the stream sink's
     (`data/lake-stream`). That lake is taken as the whole truth: no older sessions are added from files, because the
     stream names a capture by its run id and the files by folder name, so mixing the two would count captures twice.
     """
+    import pyarrow.parquet as pq
+
     from blockpulse.analytics import connect as lake_connect
     started = time.monotonic()
     timings = {}
+    lake_path = lake_dir if lake_dir is not None else root / "lake"
+    lake_key = str(lake_path.resolve())
+    mapping = session_map(root) if resolve_sessions else {}
     lake = lake_connect(root, lake_dir)
     lake_sessions = {row[0] for row in lake.execute("SELECT DISTINCT session FROM transactions").fetchall()}
     fallback = [] if lake_dir is not None else _fallback_sessions(root, lake_sessions)
-    counts = {"source_lake": str(lake_dir if lake_dir is not None else root / "lake"), "scores": 0, "lifecycle_events": 0,
+    counts = {"source_lake": str(lake_path), "scores": 0, "lifecycle_events": 0,
               "fallback_sessions": [p.name for p in fallback]}
 
     with db.connect(dsn) as pg:
         with pg.transaction():
-            pg.execute("SET LOCAL maintenance_work_mem = '512MB'")
-            pg.execute("SET LOCAL work_mem = '256MB'")
+            pg.execute("SET LOCAL maintenance_work_mem = '128MB'")
+            pg.execute("SET LOCAL work_mem = '64MB'")
             for table in TABLES:
                 pg.execute(f"DROP TABLE IF EXISTS {table}_rebuild")
                 pg.execute(f"CREATE TABLE {table}_rebuild (LIKE {table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)")
@@ -124,10 +197,9 @@ def rebuild_serving(root: Path, dsn: str | None = None, *, lake_dir: Path | None
                 while batch := cursor.fetchmany(50_000):
                     for row in batch:
                         features = dict(zip(FEATURE_NAMES, row[4:13]))
-                        if row[3] != RULESET_VERSION:
-                            raise ValueError(f"{row[0]}: ruleset {row[3]} is not {RULESET_VERSION}")
-                        signals, count, flagged = _signals(features, row[13], row[0])
-                        copy.write_row((row[0], row[1], row[2], row[3], json.dumps(features), signals, count, flagged,
+                        run_id = mapping.get(row[0], row[0])
+                        signals, count, flagged = _signals(features, row[13], run_id, ruleset_version=row[3])
+                        copy.write_row((run_id, row[1], row[2], row[3], json.dumps(features), signals, count, flagged,
                                         row[14], row[15]))
                         counts["scores"] += 1
                 for folder in fallback:
@@ -187,6 +259,14 @@ def rebuild_serving(root: Path, dsn: str | None = None, *, lake_dir: Path | None
             for statement in RENAMES:
                 pg.execute(statement)
             pg.execute("SELECT setval('scores_id_seq', coalesce((SELECT max(id) FROM scores), 1))")
+            has_watermarks = pg.execute("SELECT to_regclass('public.serving_synced_files') IS NOT NULL").fetchone()[0]
+            if has_watermarks:
+                pg.execute("DELETE FROM serving_synced_files WHERE lake_source = %s", (lake_key,))
+                watermarks = [
+                    (table_name, rel_path, _sha256_file(path), pq.ParquetFile(path).metadata.num_rows)
+                    for table_name, path, rel_path in _discover_lake_files(lake_path)
+                ]
+                _record_watermarks(pg, lake_key, watermarks)
             timings["swap"] = time.monotonic() - step
         for table in TABLES:  # statistics for the planner on the live tables
             pg.execute(f"ANALYZE {table}")
@@ -194,3 +274,104 @@ def rebuild_serving(root: Path, dsn: str | None = None, *, lake_dir: Path | None
         counts["flagged"] = pg.execute("SELECT count(*) FROM scores WHERE is_flagged").fetchone()[0]
     lake.close()
     return {**counts, "seconds": {k: round(v, 1) for k, v in timings.items()} | {"total": round(time.monotonic() - started, 1)}}
+
+
+def sync_serving(root: Path, dsn: str | None = None, *, lake_dir: Path | None = None,
+                 resolve_sessions: bool = False) -> dict:
+    """Incrementally sync new or changed Parquet lake files into Postgres using watermark tracking."""
+    import pyarrow.parquet as pq
+
+    started = time.monotonic()
+    lake_path = lake_dir if lake_dir is not None else root / "lake"
+    if not lake_path.is_dir():
+        raise ValueError(f"Lake folder does not exist: {lake_path}")
+    lake_key = str(lake_path.resolve())
+    mapping = session_map(root) if resolve_sessions else {}
+    discovered = _discover_lake_files(lake_path)
+    hashes = {(table_name, rel_path): (path, _sha256_file(path)) for table_name, path, rel_path in discovered}
+
+    scores_inserted = events_inserted = status_changes = 0
+    files_synced = files_skipped = stale_removed = 0
+    score_cols = ["session", "txid", "feature_set_version", "ruleset_version", *FEATURE_NAMES, "rule_ids", "event_id", "received_at"]
+
+    with db.connect(dsn) as pg:
+        db.apply_migrations(pg)
+        with pg.transaction():
+            existing = {
+                (table_name, file_path): digest
+                for table_name, file_path, digest in pg.execute(
+                    "SELECT table_name, file_path, file_sha256 FROM serving_synced_files WHERE lake_source = %s",
+                    (lake_key,),
+                ).fetchall()
+            }
+            stale_keys = [key for key in existing if key not in hashes]
+            if stale_keys:
+                with pg.cursor() as cursor:
+                    cursor.executemany(
+                        "DELETE FROM serving_synced_files WHERE lake_source = %s AND table_name = %s AND file_path = %s",
+                        [(lake_key, table_name, file_path) for table_name, file_path in stale_keys],
+                    )
+                stale_removed = len(stale_keys)
+
+            score_rows: list[tuple] = []
+            event_rows: list[tuple] = []
+            watermark_records: list[tuple[str, str, str, int]] = []
+            for table_name, path, rel_path in discovered:
+                digest = hashes[(table_name, rel_path)][1]
+                if existing.get((table_name, rel_path)) == digest:
+                    files_skipped += 1
+                    continue
+                files_synced += 1
+                if table_name == "transactions":
+                    arrow_table = pq.read_table(path, columns=score_cols)
+                    for r in arrow_table.to_pylist():
+                        features = {name: r[name] for name in FEATURE_NAMES}
+                        run_id = mapping.get(r["session"], r["session"])
+                        signals, count, flagged = _signals(features, r["rule_ids"], run_id, ruleset_version=r["ruleset_version"])
+                        score_rows.append((
+                            run_id, r["txid"], r["feature_set_version"], r["ruleset_version"],
+                            json.dumps(features), signals, count, flagged, r["event_id"], r["received_at"],
+                        ))
+                    watermark_records.append((table_name, rel_path, digest, arrow_table.num_rows))
+                else:
+                    arrow_table = pq.read_table(path, columns=list(EVENT_COLUMNS))
+                    for r in arrow_table.to_pylist():
+                        event_rows.append(tuple(r[col] for col in EVENT_COLUMNS))
+                    watermark_records.append((table_name, rel_path, digest, arrow_table.num_rows))
+
+            if score_rows:
+                pg.execute("DROP TABLE IF EXISTS pg_temp.stage_scores")
+                pg.execute(results.CREATE_STAGE)
+                with pg.cursor().copy(f"COPY stage_scores ({', '.join(results.STAGE_COLUMNS)}) FROM STDIN") as copy:
+                    for record in score_rows:
+                        copy.write_row(record)
+                pg.execute("SET LOCAL work_mem = '64MB'")
+                pg.execute("ANALYZE stage_scores")
+                pg.execute(results.UPSERT_TRANSACTIONS)
+                scores_inserted = pg.execute(results.INSERT_NEW).rowcount
+
+            if event_rows:
+                pg.execute("DROP TABLE IF EXISTS pg_temp.stage_events")
+                pg.execute(lifecycle.CREATE_STAGE)
+                with pg.cursor().copy(f"COPY stage_events ({', '.join(lifecycle.STAGE_COLUMNS)}) FROM STDIN") as copy:
+                    for record in event_rows:
+                        copy.write_row(record)
+                pg.execute("SET LOCAL work_mem = '64MB'")
+                pg.execute("ANALYZE stage_events")
+                pg.execute(lifecycle.UPSERT_SEEN)
+                events_inserted = pg.execute(lifecycle.INSERT_EVENTS).rowcount
+                status_changes = pg.execute(lifecycle.PROJECT).rowcount
+
+            _record_watermarks(pg, lake_key, watermark_records)
+
+    return {
+        "source_lake": str(lake_path),
+        "files_synced": files_synced,
+        "files_skipped": files_skipped,
+        "stale_watermarks_removed": stale_removed,
+        "scores_inserted": scores_inserted,
+        "events_inserted": events_inserted,
+        "status_changes": status_changes,
+        "seconds": round(time.monotonic() - started, 2),
+    }
+

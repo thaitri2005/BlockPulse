@@ -3,7 +3,7 @@ import os
 import shutil
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -11,7 +11,7 @@ from blockpulse import collector
 from blockpulse.cli import main
 from tests.test_capture import ScriptedConnection
 
-T0 = datetime(2026, 10, 15, 4, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 10, 15, 4, 0, tzinfo=UTC)
 
 
 def ticking_clock(start=T0, step=timedelta(minutes=1)):
@@ -54,12 +54,12 @@ def test_loop_honors_deadline_low_disk_and_cools_down_when_empty(tmp_path, trans
     assert collector.collect_loop(layout, session_seconds=10, url="wss://x.invalid/ws", until=T0 - timedelta(seconds=1),
                                   clock=lambda: T0, min_free_gib=0)["stop_reason"] == "deadline"
 
-    nearly = datetime.now(timezone.utc) + timedelta(seconds=5)  # under a minute left: no sliver session
+    nearly = datetime.now(UTC) + timedelta(seconds=5)  # under a minute left: no sliver session
     assert collector.collect_loop(layout, session_seconds=600, url="wss://x.invalid/ws", until=nearly,
                                   min_free_gib=0, connector=feed(transaction)) == {"sessions": [], "stop_reason": "deadline"}
 
     monkeypatch.setattr(collector, "MIN_SESSION_SECONDS", 0.5)
-    soon = datetime.now(timezone.utc) + timedelta(seconds=2)  # a 600 s session is clipped to the deadline
+    soon = datetime.now(UTC) + timedelta(seconds=2)  # a 600 s session is clipped to the deadline
     started = time.monotonic()
     clipped = collector.collect_loop(layout, session_seconds=600, url="wss://x.invalid/ws", until=soon, min_free_gib=0,
                                      connector=feed(transaction), sleep=lambda seconds: None)
@@ -234,8 +234,8 @@ def test_process_pending_by_date_in_stages_matches_one_pass(tmp_path, transactio
 
     assert collector.process_pending(one_pass, on=on)["failed"] == []
     for table in ("transactions", "lifecycle_events", "capture_sessions"):
-        rows = [sorted((str(r) for p in sorted((layout.root / "lake" / table).rglob("*.parquet"))
-                        for r in pq.read_table(p).to_pylist())) for layout in (staged, one_pass)]
+        rows = [sorted(str(r) for p in sorted((layout.root / "lake" / table).rglob("*.parquet"))
+                        for r in pq.read_table(p).to_pylist()) for layout in (staged, one_pass)]
         assert rows[0] == rows[1] and rows[0], table
 
 

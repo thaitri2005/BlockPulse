@@ -49,7 +49,7 @@ All logic is in the `blockpulse` Python package and its CLI. The runners only de
 | --- | --- |
 | CLI | Every stage is a command; outputs never overwrite earlier runs |
 | Docker Compose | Kafka, Postgres, Grafana, Prometheus and Airflow locally |
-| Airflow | One DAG run per UTC day, with retries and backfills |
+| Airflow | One DAG run per UTC day, with date-scoped `dbt` and retries |
 | AWS (Terraform) | A locked-down instance that collects, uploads to S3 and powers itself off; Glue and Athena over the lake |
 | Kubernetes (k3d, Helm) | Everything downstream of capture as pods, recreated by their controllers when killed |
 
@@ -62,6 +62,7 @@ flowchart LR
     pg --> grafana["Grafana"]
     prom["Prometheus"] --> sink
     prom --> worker
+    prom --> api
     grafana --> prom
 ```
 
@@ -86,7 +87,7 @@ Measured on recorded mempool traffic unless stated. The dated reports are in [do
 | Does a backfill equal a direct run? | A 3-day Airflow backfill matched with 0 differing rows ([13](docs/guides/13-airflow.md)) |
 | How fast is it? | A day of traffic in 5.8 minutes in batch; streaming p50 latency 0.16 s ([09](docs/guides/09-load-test.md)) |
 | How fast can serving be rebuilt? | 2.65 million transactions in 10.6 minutes ([04](docs/guides/04-postgres-api-dashboard.md)) |
-| Would a stuck component be noticed? | The sink and the worker both expose lag and health; four alert rules cover down, behind, stale and quarantined ([12](docs/guides/12-streaming-lake-and-metrics.md)) |
+| Would a stuck component be noticed? | The sink, worker and API expose Prometheus metrics; four alert rules cover down, behind, stale and quarantined ([12](docs/guides/12-streaming-lake-and-metrics.md)) |
 | What if a component is killed mid-run? | Nothing lost, nothing double-counted, in Compose and as pod kills on Kubernetes ([10](docs/guides/10-failure-drills.md), [14](docs/guides/14-kubernetes.md)) |
 | Does the model beat the rules? | No. It fails 2 of 4 promotion criteria, so the rules stay in charge ([06](docs/guides/06-ml-evaluation.md)) |
 
@@ -100,11 +101,11 @@ The Kubernetes drills use generated traffic, which is never compared with record
 - One public provider's view of the mempool, with recorded gaps.
 - No labels, so no accuracy.
 - The dataset is final (2.65 million transactions); no further collection is planned.
-- Postgres is rebuilt from the streamed lake on demand, not loaded continuously.
+- Postgres updates from the streamed lake run in batches via watermark-tracked `serving-sync` (or full `serving-rebuild`), not continuously per message.
 
 ## Quick start
 
-Python 3.11 or newer. Docker is needed only for Kafka, Postgres, Airflow and Kubernetes. Commands are for Windows PowerShell.
+Python 3.11 or newer. Docker is needed only for Kafka, Postgres, Airflow and Kubernetes. Commands below show Windows PowerShell (on Linux/macOS, the root `Makefile` also wraps setup, tests, lint, Compose profiles and k3d targets — run `make help`).
 
 ```powershell
 python -m venv .venv

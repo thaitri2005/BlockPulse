@@ -2,6 +2,9 @@
 
 import hashlib
 import os
+import queue
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_DSN = "postgresql://blockpulse:blockpulse_dev@127.0.0.1:5432/blockpulse"
@@ -19,6 +22,111 @@ def connect(dsn: str | None = None):
     except ImportError as error:
         raise RuntimeError('psycopg is not installed; run: pip install -e ".[m2]"') from error
     return psycopg.connect(dsn or get_dsn(), connect_timeout=5)
+
+
+class ConnectionPool:
+    """Small thread-safe pool of psycopg connections with health checks on reuse."""
+
+    def __init__(self, dsn: str | None = None, *, max_size: int = 8, read_only: bool = False,
+                 statement_timeout_ms: int | None = None):
+        if type(max_size) is not int or max_size < 1:
+            raise ValueError("max_size must be a positive integer")
+        if statement_timeout_ms is not None and (type(statement_timeout_ms) is not int or statement_timeout_ms <= 0):
+            raise ValueError("statement_timeout_ms must be a positive integer")
+        self.dsn = dsn
+        self.max_size = max_size
+        self.read_only = read_only
+        self.statement_timeout_ms = statement_timeout_ms
+        self._idle: queue.LifoQueue = queue.LifoQueue(maxsize=max_size)
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def _open(self):
+        connection = connect(self.dsn)
+        try:
+            if self.statement_timeout_ms is not None:
+                connection.execute(f"SET statement_timeout = {int(self.statement_timeout_ms)}")
+                connection.commit()
+            if self.read_only:
+                connection.read_only = True
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
+    def acquire(self):
+        import psycopg
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ConnectionPool is closed")
+        while True:
+            try:
+                connection = self._idle.get_nowait()
+            except queue.Empty:
+                return self._open()
+            try:
+                if connection.closed or connection.broken:
+                    connection.close()
+                    continue
+                if connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                    connection.rollback()
+                connection.execute("SELECT 1").fetchone()
+                if connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                    connection.rollback()
+                return connection
+            except Exception:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
+    def release(self, connection) -> None:
+        if connection is None:
+            return
+        import psycopg
+        try:
+            if connection.closed or connection.broken:
+                connection.close()
+                return
+            if connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                connection.rollback()
+        except Exception:
+            try:
+                connection.close()
+            except Exception:
+                pass
+            return
+        with self._lock:
+            if self._closed:
+                connection.close()
+                return
+            try:
+                self._idle.put_nowait(connection)
+                return
+            except queue.Full:
+                pass
+        connection.close()
+
+    @contextmanager
+    def connection(self):
+        conn = self.acquire()
+        try:
+            yield conn
+        finally:
+            self.release(conn)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            while True:
+                try:
+                    conn = self._idle.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def create_database(dsn: str | None = None) -> bool:

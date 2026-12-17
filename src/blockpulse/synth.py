@@ -8,14 +8,14 @@ transactions were never broadcast, and results on them describe pipeline behavio
 
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from blockpulse.storage import CAPTURE_NAME, write_summary
 from blockpulse.sweep import _build, _payment_values
 
 SYNTH_SCHEMA = 1
-START = datetime(2026, 1, 1, tzinfo=timezone.utc)  # fixed, so the same seed gives byte-identical files
+START = datetime(2026, 1, 1, tzinfo=UTC)  # fixed, so the same seed gives byte-identical files
 
 
 def _transaction(rng: random.Random) -> dict:

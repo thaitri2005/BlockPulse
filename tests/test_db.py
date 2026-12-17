@@ -107,3 +107,29 @@ def test_create_database_tolerates_a_concurrent_create():
     finally:
         with psycopg.connect(admin, autocommit=True) as connection:
             connection.execute(f'DROP DATABASE IF EXISTS "{name}"')
+
+
+@needs_postgres
+def test_connection_pool_reuses_enforces_read_only_timeout_and_recovers():
+    import psycopg
+    pool = db.ConnectionPool(PG_DSN, max_size=2, read_only=True, statement_timeout_ms=250)
+    try:
+        with pool.connection() as first:
+            pid = first.info.backend_pid
+            with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+                first.execute("CREATE TEMP TABLE should_fail (x int)")
+        with pool.connection() as second:
+            assert second.info.backend_pid == pid  # idle connection was reused
+            with pytest.raises(psycopg.errors.QueryCanceled):
+                second.execute("SELECT pg_sleep(1.0)")
+        # Simulate a broken connection returned to the pool; acquire() must replace it cleanly.
+        broken = pool.acquire()
+        broken.close()
+        pool.release(broken)
+        with pool.connection() as recovered:
+            assert recovered.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        pool.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        pool.acquire()
+

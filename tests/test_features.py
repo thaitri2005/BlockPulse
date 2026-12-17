@@ -47,3 +47,19 @@ def test_structural_features_and_unknown_rbf(transaction):
     assert extract_features(transaction)["rbf_signaled"] is None
     transaction["vin"][0]["sequence"] = 0xFFFFFFFE
     assert extract_features(transaction)["rbf_signaled"] is False
+
+
+def test_relative_fee_rates_normalizes_against_trailing_or_reference_median():
+    from blockpulse.features import relative_fee_rates
+    rows = [{"features": {"fee_rate_sat_vb": rate}} for rate in (2.0, 2.0, 4.0, 20.0)]
+    ratios, overall = relative_fee_rates(rows, window=3)
+    assert overall == 3.0
+    assert ratios == [1.0, 1.0, 2.0, 5.0]  # trailing 3 at index 3: [2.0, 4.0, 20.0] -> median 4.0 -> 20/4 = 5.0
+
+    fixed_ratios, _ = relative_fee_rates(rows, reference_median=10.0)
+    assert fixed_ratios == [0.2, 0.2, 0.4, 2.0]
+    with pytest.raises(ValueError):
+        relative_fee_rates(rows, window=0)
+    with pytest.raises(ValueError):
+        relative_fee_rates(rows, reference_median=0)
+

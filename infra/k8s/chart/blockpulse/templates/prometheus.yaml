@@ -1,6 +1,7 @@
 {{- $ctx := dict "root" . "component" "prometheus" -}}
 {{- $name := include "blockpulse.name" $ctx -}}
 {{- $sink := include "blockpulse.name" (dict "root" . "component" "sink") -}}
+{{- $api := include "blockpulse.name" (dict "root" . "component" "api") -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -22,6 +23,9 @@ data:
       - job_name: blockpulse-enrich
         static_configs:
           - targets: ["{{ include "blockpulse.name" (dict "root" . "component" "worker") }}:{{ .Values.worker.metricsPort }}"]
+      - job_name: blockpulse-api
+        static_configs:
+          - targets: ["{{ $api }}:8000"]
   alerts.yml: |
 {{ .Files.Get "files/prometheus/alerts.yml" | indent 4 }}
 ---
@@ -80,4 +84,21 @@ spec:
         - name: config
           configMap: {name: {{ $name }}}
         - name: data
+          {{- if .Values.prometheus.storage }}
+          persistentVolumeClaim: {claimName: {{ $name }}}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
+{{- if .Values.prometheus.storage }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels: {{- include "blockpulse.labels" $ctx | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ .Values.prometheus.storage }}
+{{- end }}

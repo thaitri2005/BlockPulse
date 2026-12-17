@@ -117,3 +117,37 @@ def test_model_bundle_scores_like_the_evaluation_and_carries_its_evidence(tmp_pa
     (directory / "model.joblib").write_bytes(b"tampered")
     with pytest.raises(ValueError, match="checksum"):
         registry.load_bundle(directory)
+
+
+def test_relative_fee_bundle_and_gate_stability_across_seeds(tmp_path):
+    pytest.importorskip("sklearn")
+    from blockpulse.dataset import load_split
+    from blockpulse.evaluate import evaluate_detector
+    from blockpulse.model import RELATIVE_MODEL_COLUMNS, train_isolation_forest
+    from blockpulse.sweep import run_sweep
+    from tests.test_model import make_manifest
+
+    manifest, root = make_manifest(tmp_path)
+    train_isolation_forest(manifest, root, tmp_path / "model", seed=3, n_estimators=30, relative_fee=True)
+    evaluation = evaluate_detector(manifest, root, tmp_path / "model", tmp_path / "eval", alerts_per_1000=50)
+    run_sweep(manifest, root, tmp_path / "model", tmp_path / "eval", tmp_path / "sweep", seed=2)
+    detectors = tmp_path / "detectors"
+    detectors.mkdir()
+    directory = registry.package_model(manifest, root, tmp_path / "model", tmp_path / "eval", tmp_path / "sweep", detectors)
+    bundle = registry.load_bundle(directory)
+    assert bundle["relative_fee"] is True
+    assert bundle["model_columns"] == list(RELATIVE_MODEL_COLUMNS)
+    assert "fee_rate_vs_median" in bundle["reference_quantile_grid"]
+    scored = registry.score_rows(directory, load_split(manifest, "test", root))
+    assert sum(r["flag"] for r in scored) == evaluation["test"]["model_flagged"]
+
+    stability = registry.evaluate_gate_stability(
+        manifest, root, tmp_path / "stability",
+        seeds=(1, 2), alerts_per_1000=50.0, n_estimators=20, relative_fee=True,
+    )
+    assert stability["seeds_tested"] == 2
+    assert stability["stable_decision"] in {"all_passed", "all_failed", "mixed"}
+    assert len(stability["per_seed"]) == 2
+    assert set(stability["metric_ranges"]) == {"test_alerts_per_1000", "worst_benign_rate", "rule_scope_flag_rate"}
+    assert (tmp_path / "stability" / "summary.json").is_file()
+

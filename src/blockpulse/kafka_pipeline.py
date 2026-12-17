@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from blockpulse.events import reject_nonfinite
@@ -30,7 +30,7 @@ def _kafka_types():
 
 
 def _utc_now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def _decode_envelope(raw: bytes, line_number: int) -> dict:

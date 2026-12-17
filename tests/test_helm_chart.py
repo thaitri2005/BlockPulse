@@ -192,7 +192,10 @@ def test_prometheus_scrapes_the_sink_under_the_job_name_the_alerts_use():
     config = _one(docs, "ConfigMap", "bp-prometheus")["data"]
     scrape = yaml.safe_load(config["prometheus.yml"])["scrape_configs"]
     assert scrape == [{"job_name": "blockpulse-stream-lake", "static_configs": [{"targets": ["bp-sink-0.bp-sink:9108"]}]},
-                      {"job_name": "blockpulse-enrich", "static_configs": [{"targets": ["bp-worker:9109"]}]}]
+                      {"job_name": "blockpulse-enrich", "static_configs": [{"targets": ["bp-worker:9109"]}]},
+                      {"job_name": "blockpulse-api", "static_configs": [{"targets": ["bp-api:8000"]}]}]
+    compose_prom = yaml.safe_load((REPO / "observability" / "prometheus" / "prometheus.yml").read_text(encoding="utf-8"))
+    assert {"job_name": "blockpulse-api", "static_configs": [{"targets": ["host.docker.internal:8000"]}]} in compose_prom["scrape_configs"]
     # The alert rules are a copy of the ones Compose mounts; they refer to that job name.
     source = REPO / "observability" / "prometheus" / "alerts.yml"
     copy = CHART / "files" / "prometheus" / "alerts.yml"
@@ -220,7 +223,7 @@ def test_maintenance_cronjob_compacts_next_to_the_sink_and_only_rebuilds_serving
     pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     (container,) = pod["containers"]
     shell = container["command"][-1]
-    assert "lake-compact --lake /data/lake-stream" in shell and "serving-rebuild" not in shell
+    assert "lake-compact --lake /data/lake-stream" in shell and "serving-rebuild" not in shell and "serving-sync" not in shell
     assert "exit 0" in shell  # an empty volume is not a failure
     assert pod["volumes"] == [{"name": "lake", "persistentVolumeClaim": {"claimName": "lake-bp-sink-0"}}]
     # The volume is ReadWriteOnce, so the job must land on the sink's node.
@@ -230,6 +233,11 @@ def test_maintenance_cronjob_compacts_next_to_the_sink_and_only_rebuilds_serving
     serving = _one(_render("--set", "maintenance.serveStreamedLake=true"), "CronJob", "bp-maintenance")
     shell = serving["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["command"][-1]
     assert shell.index("lake-compact") < shell.index("serving-rebuild --root /data --lake /data/lake-stream")
+
+    syncing = _one(_render("--set", "maintenance.syncStreamedLake=true"), "CronJob", "bp-maintenance")
+    sync_shell = syncing["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+    assert sync_shell.index("lake-compact") < sync_shell.index("serving-sync --root /data --lake /data/lake-stream")
+    assert "serving-rebuild" not in sync_shell
 
     without_sink = _render("--set", "sink.replicas=0")
     assert not [d for d in without_sink if d["kind"] == "CronJob"]
@@ -245,3 +253,54 @@ def test_worker_exposes_metrics_and_is_health_checked_through_them():
     service = _one(docs, "Service", "bp-worker")
     assert service["spec"]["ports"] == [{"name": "metrics", "port": 9109}]
     assert service["spec"]["selector"]["app.kubernetes.io/component"] == "worker"
+
+
+def test_app_containers_drop_capabilities_and_set_seccomp_profile():
+    docs = _render("--set", "worker.replicas=1")
+    workloads = [
+        _one(docs, "Deployment", "bp-api"),
+        _one(docs, "Deployment", "bp-worker"),
+        _one(docs, "StatefulSet", "bp-sink"),
+        _one(docs, "Job", "bp-db-init"),
+        _one(docs, "Job", "bp-kafka-init"),
+    ]
+    for workload in workloads:
+        for container in _pod_spec(workload)["containers"]:
+            context = container["securityContext"]
+            assert context["capabilities"] == {"drop": ["ALL"]}
+            assert context["seccompProfile"] == {"type": "RuntimeDefault"}
+
+
+def test_policies_include_pdb_and_network_policies():
+    docs = _render()
+    pdb = _one(docs, "PodDisruptionBudget", "bp-api")
+    assert pdb["spec"]["minAvailable"] == 1
+    assert pdb["spec"]["selector"]["matchLabels"]["app.kubernetes.io/component"] == "api"
+
+    pg_policy = _one(docs, "NetworkPolicy", "bp-postgres")
+    assert pg_policy["spec"]["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 5432}]
+    assert pg_policy["spec"]["ingress"][0]["from"] == [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "blockpulse"}}}]
+
+    kafka_policy = _one(docs, "NetworkPolicy", "bp-kafka")
+    assert kafka_policy["spec"]["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 9092}]
+    assert kafka_policy["spec"]["ingress"][0]["from"] == [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "blockpulse"}}}]
+
+    single_replica = _render("--set", "api.replicas=1")
+    assert not [d for d in single_replica if d["kind"] == "PodDisruptionBudget"]
+
+    disabled = _render("--set", "networkPolicy.enabled=false")
+    assert not [d for d in disabled if d["kind"] == "NetworkPolicy"]
+
+
+def test_prometheus_supports_optional_pvc_storage():
+    default_docs = _render()
+    assert not [d for d in default_docs if d["kind"] == "PersistentVolumeClaim" and d["metadata"]["name"] == "bp-prometheus"]
+    default_volumes = {v["name"]: v for v in _pod_spec(_one(default_docs, "Deployment", "bp-prometheus"))["volumes"]}
+    assert default_volumes["data"] == {"name": "data", "emptyDir": {}}
+
+    persisted_docs = _render("--set", "prometheus.storage=2Gi")
+    pvc = _one(persisted_docs, "PersistentVolumeClaim", "bp-prometheus")
+    assert pvc["spec"]["resources"]["requests"]["storage"] == "2Gi"
+    persisted_volumes = {v["name"]: v for v in _pod_spec(_one(persisted_docs, "Deployment", "bp-prometheus"))["volumes"]}
+    assert persisted_volumes["data"] == {"name": "data", "persistentVolumeClaim": {"claimName": "bp-prometheus"}}
+

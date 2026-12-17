@@ -148,7 +148,7 @@ class RateLimitedEnricher:
             "source_mode": envelope.get("source_mode"),
             "message_type": envelope.get("message_type", "text"),
             "raw_payload_sha256": hashlib.sha256(
-                (raw_text.encode("utf-8") if isinstance(raw_text, str) else envelope.get("raw_base64", "").encode("ascii"))
+                raw_text.encode("utf-8") if isinstance(raw_text, str) else envelope.get("raw_base64", "").encode("ascii")
             ).hexdigest(),
             "events": output_events,
             "parse_issues": parsed.issues,

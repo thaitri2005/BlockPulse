@@ -109,3 +109,34 @@ class EnrichmentMetrics:
         lag = _consumer_lag(consumer)
         if lag is not None:
             self.lag.set(lag)
+
+
+class ApiMetrics:
+    """Prometheus metrics for the read-only HTTP API."""
+
+    def __init__(self, *, registry=None):
+        from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest
+        self.registry = registry or CollectorRegistry()
+        self._generate_latest = generate_latest
+        self.content_type = CONTENT_TYPE_LATEST
+        self.requests = Counter(
+            "blockpulse_api_requests_total",
+            "HTTP requests served by the API",
+            ["method", "route", "status"],
+            registry=self.registry,
+        )
+        self.duration = Histogram(
+            "blockpulse_api_request_duration_seconds",
+            "HTTP request duration in seconds",
+            ["method", "route"],
+            buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
+            registry=self.registry,
+        )
+
+    def observe(self, method: str, route: str, status: int, seconds: float) -> None:
+        self.requests.labels(method=method, route=route, status=str(status)).inc()
+        self.duration.labels(method=method, route=route).observe(max(0.0, seconds))
+
+    def render(self) -> tuple[bytes, str]:
+        return self._generate_latest(self.registry), self.content_type
+

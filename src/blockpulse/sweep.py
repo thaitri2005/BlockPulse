@@ -94,11 +94,17 @@ def run_sweep(manifest: dict, root: Path, model_dir: Path, evaluation_dir: Path,
     threshold = evaluation["threshold"]["threshold"]
     output.mkdir(parents=True, exist_ok=False)
 
-    calibration_scores = np.sort(unusualness(model, feature_matrix(load_split(manifest, "calibration", root))[0]))
+    uses_relative_fee = "fee_rate_vs_median" in metadata["model_columns"]
+    ref_median = metadata.get("reference_fee_rate_median")
+    calibration_scores = np.sort(unusualness(
+        model, feature_matrix(load_split(manifest, "calibration", root), relative_fee=uses_relative_fee)[0],
+    ))
     config = DetectorConfig()
     labeled = cases(seed)
     features = [extract_features(case["transaction"]) for case in labeled]
-    matrix, kept, skipped = feature_matrix([{"features": f} for f in features])
+    matrix, kept, skipped = feature_matrix(
+        [{"features": f} for f in features], relative_fee=uses_relative_fee, reference_median=ref_median,
+    )
     if skipped:
         raise ValueError("synthetic cases should never have missing features")
     scores = unusualness(model, matrix)

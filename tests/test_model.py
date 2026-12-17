@@ -70,3 +70,24 @@ def test_too_little_training_data_is_refused(tmp_path):
         session["split"] = "calibration" if session["split"] == "train" else session["split"]
     with pytest.raises(ValueError, match="at least 100"):
         train_isolation_forest(manifest, root, tmp_path / "empty")
+
+
+def test_relative_fee_model_trains_evaluates_and_sweeps_fee_outliers(tmp_path):
+    from blockpulse.evaluate import evaluate_detector
+    from blockpulse.model import RELATIVE_MODEL_COLUMNS
+    from blockpulse.sweep import run_sweep
+
+    manifest, root = make_manifest(tmp_path)
+    metadata = train_isolation_forest(manifest, root, tmp_path / "model", seed=3, n_estimators=50, relative_fee=True)
+    assert metadata["relative_fee"] is True
+    assert metadata["model_columns"] == list(RELATIVE_MODEL_COLUMNS)
+    assert metadata["reference_fee_rate_median"] > 0
+
+    _, loaded_meta = load_model(tmp_path / "model")
+    assert loaded_meta["model_columns"] == list(RELATIVE_MODEL_COLUMNS)
+
+    evaluation = evaluate_detector(manifest, root, tmp_path / "model", tmp_path / "eval", alerts_per_1000=50)
+    assert evaluation["test"]["scored"] == 300
+    sweep = run_sweep(manifest, root, tmp_path / "model", tmp_path / "eval", tmp_path / "sweep", seed=2)
+    assert sweep["total_cases"] > 0
+

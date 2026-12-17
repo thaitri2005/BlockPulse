@@ -115,4 +115,4 @@ def test_optional_sink_receives_only_durably_saved_envelopes(tmp_path):
         connector=lambda *a, **kw: connection, on_message=sink,
     ))
     assert summary["messages_saved"] == 1
-    assert seen == ["%s:1" % summary["run_id"]]
+    assert seen == [f"{summary['run_id']}:1"]

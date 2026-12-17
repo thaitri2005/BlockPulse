@@ -5,7 +5,9 @@ be absolute; otherwise the warehouse only works from dbt's own folder. This wrap
 root and runs dbt through its Python API.
 """
 
+import json
 import os
+from datetime import date, timedelta
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[2] / "analytics" / "dbt"
@@ -24,16 +26,20 @@ def dbt_environment(root: Path) -> dict:
     }
 
 
-def run_dbt(root: Path, args: list[str]) -> bool:
+def run_dbt(root: Path, args: list[str], on: date | None = None) -> bool:
     """Invoke dbt (for example ["build"]) for the lake under root. Returns True on success."""
     from dbt.cli.main import dbtRunner
     environment = dbt_environment(root)
     (root / "dbt").mkdir(parents=True, exist_ok=True)
+    command = [*args, "--project-dir", environment["DBT_PROJECT_DIR"],
+               "--profiles-dir", environment["DBT_PROFILES_DIR"]]
+    if on is not None and not any(arg == "--vars" or arg.startswith("--vars=") for arg in args):
+        dts = [on.isoformat(), (on + timedelta(days=1)).isoformat()]
+        command.extend(["--vars", json.dumps({"dts": dts})])
     previous = {key: os.environ.get(key) for key in environment}
     os.environ.update(environment)
     try:
-        result = dbtRunner().invoke([*args, "--project-dir", environment["DBT_PROJECT_DIR"],
-                                     "--profiles-dir", environment["DBT_PROFILES_DIR"]])
+        result = dbtRunner().invoke(command)
     finally:
         # dbt-duckdb keeps its database open in this process; release it so others can open the warehouse.
         from dbt.adapters.duckdb.connections import DuckDBConnectionManager

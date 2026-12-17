@@ -80,7 +80,7 @@ def package_model(manifest: dict, screened_root: Path, model_dir: Path, evaluati
     import numpy as np
 
     from blockpulse.dataset import load_split
-    from blockpulse.model import MODEL_COLUMNS, feature_matrix, load_model
+    from blockpulse.model import feature_matrix, load_model
 
     model, metadata = load_model(model_dir)
     evaluation = json.loads((evaluation_dir / "summary.json").read_text(encoding="utf-8"))
@@ -92,12 +92,15 @@ def package_model(manifest: dict, screened_root: Path, model_dir: Path, evaluati
     directory = output_root / detector_id
     directory.mkdir(parents=True, exist_ok=False)
 
-    train, _, _ = feature_matrix(load_split(manifest, "train", screened_root))
+    model_columns = tuple(metadata["model_columns"])
+    uses_relative_fee = "fee_rate_vs_median" in model_columns
+    train, _, _ = feature_matrix(load_split(manifest, "train", screened_root), relative_fee=uses_relative_fee)
     grid = np.linspace(0, 1, REFERENCE_GRID_POINTS)
     shutil.copyfile(model_dir / "model.joblib", directory / "model.joblib")
     bundle = {
         "schema_version": BUNDLE_SCHEMA, "detector_id": detector_id, "family": MODEL_FAMILY,
         "feature_set_version": metadata["feature_set_version"], "model_columns": metadata["model_columns"],
+        "relative_fee": uses_relative_fee, "reference_fee_rate_median": metadata.get("reference_fee_rate_median"),
         "transforms": metadata["transforms"], "missing_value_policy": metadata["missing_value_policy"],
         "score_direction": metadata["score_direction"], "model_sha256": metadata["model_sha256"],
         "threshold": evaluation["threshold"]["threshold"], "alert_budget_per_1000": evaluation["alert_budget_per_1000"],
@@ -106,7 +109,7 @@ def package_model(manifest: dict, screened_root: Path, model_dir: Path, evaluati
         "training": metadata["training"], "parameters": metadata["parameters"], "seed": metadata["seed"],
         "deterministic_refit_identical": metadata["deterministic_refit_identical"], "environment": metadata["environment"],
         "reference_quantile_grid": {name: [round(float(v), 6) for v in np.quantile(train[:, i], grid)]
-                                    for i, name in enumerate(MODEL_COLUMNS)},
+                                    for i, name in enumerate(model_columns)},
         "evidence": _evidence(evaluation, sweep_dir),
         "evidence_sha256": {"evaluation_summary": _sha256_file(evaluation_dir / "summary.json"),
                             "sweep_summary": _sha256_file(sweep_dir / "summary.json"),
@@ -128,8 +131,8 @@ def load_bundle(directory: Path) -> dict:
             raise ValueError("bundle was made for a different ruleset version")
         DetectorConfig(**bundle["config"])  # validates the thresholds
     elif bundle["family"] == MODEL_FAMILY:
-        from blockpulse.model import MODEL_COLUMNS
-        if bundle["model_columns"] != list(MODEL_COLUMNS):
+        from blockpulse.model import MODEL_COLUMNS, RELATIVE_MODEL_COLUMNS
+        if tuple(bundle["model_columns"]) not in {tuple(MODEL_COLUMNS), tuple(RELATIVE_MODEL_COLUMNS)}:
             raise ValueError("bundle model columns differ from this code's feature columns")
         if _sha256_file(directory / "model.joblib") != bundle["model_sha256"]:
             raise ValueError("model.joblib does not match the checksum in bundle.json")
@@ -138,7 +141,7 @@ def load_bundle(directory: Path) -> dict:
     return bundle
 
 
-def score_rows(directory: Path, rows: list[dict]) -> list[dict]:
+def score_rows(directory: Path, rows: list[dict], *, reference_median: float | None = None) -> list[dict]:
     """Apply a bundle to screened-style rows ({'features': {...}}). Returns [{'flag': bool, 'score': float | None}]."""
     bundle = load_bundle(directory)
     if bundle["family"] == RULES_FAMILY:
@@ -147,7 +150,8 @@ def score_rows(directory: Path, rows: list[dict]) -> list[dict]:
     import joblib
 
     from blockpulse.model import feature_matrix, unusualness
-    matrix, kept, _ = feature_matrix(rows)
+    uses_relative_fee = "fee_rate_vs_median" in bundle["model_columns"]
+    matrix, kept, _ = feature_matrix(rows, relative_fee=uses_relative_fee, reference_median=reference_median)
     scores = unusualness(joblib.load(directory / "model.joblib"), matrix)
     results = [{"flag": None, "score": None} for _ in rows]  # None: row had missing values and cannot be scored
     for index, score in zip(kept, scores):
@@ -271,3 +275,85 @@ def champion_directory(root: Path) -> Path:
     directory = root / current["registered"][current["champion"]]["directory"]
     load_bundle(directory)
     return directory
+
+
+def evaluate_gate_stability(
+    manifest: dict,
+    root: Path,
+    output: Path,
+    *,
+    seeds: tuple[int, ...] = (1, 2, 3, 5, 7),
+    alerts_per_1000: float = 25.0,
+    sweep_seed: int = 11,
+    n_estimators: int = 100,
+    max_train_rows: int = 50_000,
+    relative_fee: bool = False,
+) -> dict:
+    """Run train -> evaluate -> sweep -> package -> promotion gate across multiple training seeds."""
+    import numpy as np
+
+    from blockpulse.evaluate import evaluate_detector
+    from blockpulse.model import train_isolation_forest
+    from blockpulse.sweep import run_sweep
+
+    if not seeds:
+        raise ValueError("seeds must not be empty")
+    output.mkdir(parents=True, exist_ok=False)
+
+    per_seed = []
+    criterion_pass_counts: dict[str, int] = {}
+    for seed in seeds:
+        run_dir = output / f"seed-{seed}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        train_isolation_forest(
+            manifest, root, run_dir / "model",
+            seed=seed, n_estimators=n_estimators, max_train_rows=max_train_rows, relative_fee=relative_fee,
+        )
+        evaluate_detector(manifest, root, run_dir / "model", run_dir / "eval", alerts_per_1000=alerts_per_1000)
+        run_sweep(manifest, root, run_dir / "model", run_dir / "eval", run_dir / "sweep", seed=sweep_seed)
+        bundle_dir = package_model(manifest, root, run_dir / "model", run_dir / "eval", run_dir / "sweep", run_dir / "bundle")
+        bundle = load_bundle(bundle_dir)
+        gate = evaluate_promotion(bundle)
+        for criterion in gate["criteria"]:
+            criterion_pass_counts.setdefault(criterion["name"], 0)
+            if criterion["passed"]:
+                criterion_pass_counts[criterion["name"]] += 1
+        per_seed.append({
+            "seed": seed,
+            "detector_id": bundle["detector_id"],
+            "passed": gate["passed"],
+            "failed_criteria": [c["name"] for c in gate["criteria"] if not c["passed"]],
+            "test_alerts_per_1000": bundle["evidence"]["test_model_alerts_per_1000"],
+            "worst_benign_rate": max(bundle["evidence"]["benign_control_flag_rates"].values()),
+            "rule_scope_flag_rate": bundle["evidence"]["rule_scope_flag_rate"],
+            "criteria": gate["criteria"],
+        })
+
+    seeds_passed = sum(1 for item in per_seed if item["passed"])
+    stable_decision = "all_passed" if seeds_passed == len(per_seed) else ("all_failed" if seeds_passed == 0 else "mixed")
+    metric_ranges = {}
+    for key in ("test_alerts_per_1000", "worst_benign_rate", "rule_scope_flag_rate"):
+        values = [float(item[key]) for item in per_seed]
+        metric_ranges[key] = {
+            "min": round(min(values), 4),
+            "median": round(float(np.median(values)), 4),
+            "max": round(max(values), 4),
+        }
+
+    summary = {
+        "schema_version": 1,
+        "dataset_manifest_id": manifest["manifest_id"],
+        "seeds": list(seeds),
+        "relative_fee": relative_fee,
+        "alert_budget_per_1000": alerts_per_1000,
+        "seeds_tested": len(per_seed),
+        "seeds_passed": seeds_passed,
+        "pass_rate": round(seeds_passed / len(per_seed), 3),
+        "stable_decision": stable_decision,
+        "criterion_pass_counts": criterion_pass_counts,
+        "metric_ranges": metric_ranges,
+        "per_seed": per_seed,
+    }
+    (output / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return summary
+

@@ -56,6 +56,7 @@ def test_load_job_retries_in_new_pods_and_reads_the_connection_secret():
     job = k8s_drills.load_job_manifest("load-a", "drill-kill", 50000)
     spec = job["spec"]["template"]["spec"]
     assert job["metadata"]["namespace"] == "blockpulse-drill"
+    assert job["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"] == "blockpulse"
     assert spec["restartPolicy"] == "Never" and job["spec"]["backoffLimit"] >= 1  # each retry is a fresh pod
     (container,) = spec["containers"]
     assert container["envFrom"] == [{"secretRef": {"name": "bp-app"}}]
@@ -63,6 +64,14 @@ def test_load_job_retries_in_new_pods_and_reads_the_connection_secret():
     shell = container["command"][-1]
     # The same seed on every attempt, so a retry loads identical rows; the load is the last step.
     assert "--messages 50000 --seed 11" in shell and shell.endswith("load-results /tmp/d --run-id drill-kill")
+
+
+def test_run_pod_labels_pods_for_network_policies(monkeypatch):
+    calls = []
+    monkeypatch.setattr(k8s_drills, "_kubectl", lambda *args, **_: calls.append(args) or SimpleNamespace(stdout="Succeeded"))
+    assert k8s_drills.run_pod("probe", "echo ok") == "Succeeded"
+    run_cmd = calls[0]
+    assert "--labels=app.kubernetes.io/name=blockpulse" in run_cmd
 
 
 def test_a_load_counts_as_in_progress_only_while_another_transaction_is_open(monkeypatch):
@@ -76,3 +85,4 @@ def test_score_count_is_unknown_while_postgres_is_down(monkeypatch):
     assert k8s_drills._scores("drill-kill") is None
     monkeypatch.setattr(k8s_drills, "_psql", lambda sql: "200000")
     assert k8s_drills._scores("drill-kill") == 200000
+

@@ -100,3 +100,46 @@ def test_capture_kafka_writes_file_then_uses_kafka_sink(tmp_path, capsys):
     saved = json.loads((output / "summary.json").read_text(encoding="utf-8"))
     assert saved["kafka_publish"]["messages_acknowledged"] == 1
     capsys.readouterr()
+
+
+def test_serving_and_dbt_cli_options_wire_arguments(tmp_path):
+    from datetime import date
+
+    root = tmp_path / "data"
+    lake = tmp_path / "lake-stream"
+    with patch("blockpulse.serving.sync_serving", return_value={"synced": 1}) as sync_mock:
+        assert main(["serving-sync", "--root", str(root), "--lake", str(lake), "--resolve-sessions"]) == 0
+        sync_mock.assert_called_once_with(root, lake_dir=lake, resolve_sessions=True)
+    with patch("blockpulse.serving.rebuild_serving", return_value={"rebuilt": 1}) as rebuild_mock:
+        assert main(["serving-rebuild", "--root", str(root), "--lake", str(lake), "--resolve-sessions"]) == 0
+        rebuild_mock.assert_called_once_with(root, lake_dir=lake, resolve_sessions=True)
+    with patch("blockpulse.warehouse.run_dbt", return_value=True) as dbt_mock:
+        assert main(["dbt", "--root", str(root), "--date", "2026-10-13", "build"]) == 0
+        dbt_mock.assert_called_once_with(root, ["build"], on=date(2026, 10, 13))
+
+
+def test_ml_relative_fee_and_gate_stability_cli_options_wire_arguments(tmp_path):
+    manifest_path = tmp_path / "manifest.json"
+    manifest = {"manifest_id": "abc123def456", "splits": {}}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    root = tmp_path / "screened"
+    model_out = tmp_path / "model"
+    with patch("blockpulse.model.train_isolation_forest", return_value={"trees": 100}) as train_mock:
+        assert main([
+            "train-iforest", str(manifest_path), "--root", str(root),
+            "--output", str(model_out), "--relative-fee",
+        ]) == 0
+        train_mock.assert_called_once_with(
+            manifest, root, model_out, seed=7, n_estimators=100, max_train_rows=50_000, relative_fee=True,
+        )
+    stability_out = tmp_path / "stability"
+    with patch("blockpulse.registry.evaluate_gate_stability", return_value={"stable_decision": "all_passed"}) as stab_mock:
+        assert main([
+            "gate-stability", str(manifest_path), "--root", str(root),
+            "--output", str(stability_out), "--seeds", "1,3", "--relative-fee",
+        ]) == 0
+        stab_mock.assert_called_once_with(
+            manifest, root, stability_out, seeds=(1, 3), alerts_per_1000=25.0,
+            n_estimators=100, max_train_rows=50_000, relative_fee=True,
+        )
+

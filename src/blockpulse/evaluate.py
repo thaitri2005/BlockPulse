@@ -31,14 +31,14 @@ def choose_threshold(scores, alerts_per_1000: float) -> dict:
     return {"threshold": threshold, "target_flags": k, "actual_flags": int((ordered > threshold).sum())}
 
 
-def most_unusual_features(vector, reference, limit: int = 3) -> list[dict]:
+def most_unusual_features(vector, reference, limit: int = 3, *, columns=MODEL_COLUMNS) -> list[dict]:
     """The features whose value sits furthest into a tail of the *training* distribution.
 
     Descriptive context only: it is not a causal explanation and not a formal attribution of the forest.
     """
     import numpy as np
     found = []
-    for index, name in enumerate(MODEL_COLUMNS):
+    for index, name in enumerate(columns):
         column = reference[:, index]
         percentile = (np.sum(column < vector[index]) + 0.5 * np.sum(column == vector[index])) / len(column)
         found.append({"feature": name, "training_percentile": round(float(percentile), 4),
@@ -76,11 +76,13 @@ def evaluate_detector(manifest: dict, root: Path, model_dir: Path, output: Path,
         raise ValueError("This model was trained on a different dataset manifest; build and train again")
     output.mkdir(parents=True, exist_ok=False)
 
-    train_matrix, _, _ = feature_matrix(load_split(manifest, "train", root))
+    model_columns = tuple(metadata["model_columns"])
+    uses_relative_fee = "fee_rate_vs_median" in model_columns
+    train_matrix, _, _ = feature_matrix(load_split(manifest, "train", root), relative_fee=uses_relative_fee)
     results, tables = {}, {}
     for split in ("calibration", "test"):
         rows = load_split(manifest, split, root)
-        matrix, kept, skipped = feature_matrix(rows)
+        matrix, kept, skipped = feature_matrix(rows, relative_fee=uses_relative_fee)
         tables[split] = (rows, matrix, kept, unusualness(model, matrix))
         results[split] = {"rows": len(rows), "scored": len(kept), "skipped_missing_values": skipped}
 
@@ -116,7 +118,7 @@ def evaluate_detector(manifest: dict, root: Path, model_dir: Path, output: Path,
                     "vsize": row["features"]["vsize"], "fee_rate_sat_vb": row["features"]["fee_rate_sat_vb"],
                     "most_unusual_features": ";".join(
                         f"{f['feature']}@p{round(f['training_percentile'] * 100)}"
-                        for f in most_unusual_features(matrix[position], train_matrix)),
+                        for f in most_unusual_features(matrix[position], train_matrix, columns=model_columns)),
                 })
     summary = {
         "schema_version": EVALUATION_SCHEMA, "detector_id": detector_id, "dataset_manifest_id": manifest["manifest_id"],

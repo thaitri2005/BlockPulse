@@ -77,3 +77,27 @@ def test_hourly_mart_can_be_refreshed_for_named_days_only(warehouse):
     spoil()
     assert run_dbt(warehouse, ["build"])     # the normal full build still rebuilds everything and passes its tests
     assert table() == correct
+
+
+def test_run_dbt_date_scoping_passes_dts_var(warehouse):
+    from datetime import date
+
+    import duckdb
+    database = str(warehouse / "dbt" / "blockpulse.duckdb")
+    with duckdb.connect(database, read_only=True) as connection:
+        days = sorted({row[0] for row in connection.execute("SELECT DISTINCT dt FROM main.fct_hourly_activity").fetchall()})
+    assert days
+    with duckdb.connect(database) as connection:
+        connection.execute("UPDATE main.fct_hourly_activity SET transactions = -1")
+    assert run_dbt(warehouse, ["run", "--select", "fct_hourly_activity"], on=date(1999, 1, 1))
+    with duckdb.connect(database, read_only=True) as connection:
+        untouched = connection.execute("SELECT DISTINCT transactions FROM main.fct_hourly_activity").fetchall()
+    assert untouched == [(-1,)]
+    assert run_dbt(warehouse, ["run", "--select", "fct_hourly_activity"], on=date.fromisoformat(days[0]))
+    with duckdb.connect(database, read_only=True) as connection:
+        refreshed = connection.execute(
+            "SELECT transactions FROM main.fct_hourly_activity WHERE dt = ?",
+            [days[0]],
+        ).fetchall()
+    assert refreshed and all(row[0] >= 0 for row in refreshed)
+

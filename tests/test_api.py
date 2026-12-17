@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +21,7 @@ def txid(n):
 
 
 def test_cursor_round_trip_and_rejects_garbage():
-    moment = datetime(2026, 10, 9, 2, 40, tzinfo=timezone.utc)
+    moment = datetime(2026, 10, 9, 2, 40, tzinfo=UTC)
     assert decode_cursor(encode_cursor(moment, 7)) == (moment, 7)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as caught:
@@ -104,3 +104,38 @@ def test_api_connection_is_read_only(client):
     with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
         conn.execute("DELETE FROM scores")
     conn.close()
+
+
+@needs_postgres
+def test_api_caches_pipeline_status_until_refresh_and_exposes_metrics(tmp_path):
+    conn = db.connect(PG_DSN)
+    conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    conn.commit()
+    db.apply_migrations(conn)
+    row = screened_row(txid(1), flagged=True)
+    write_rows(tmp_path / "screened.jsonl", [row])
+    load_screened(conn, tmp_path / "screened.jsonl", "run-1")
+    conn.commit()
+
+    with TestClient(create_app(PG_DSN, status_ttl=60.0)) as pooled_client:
+        first = pooled_client.get("/pipeline/status").json()
+        assert first["scores"] == 1
+
+        # Insert another row behind the cache; cached status stays 1 until ?refresh=true.
+        write_rows(tmp_path / "screened2.jsonl", [screened_row(txid(2), flagged=False)])
+        load_screened(conn, tmp_path / "screened2.jsonl", "run-2")
+        conn.commit()
+        assert pooled_client.get("/pipeline/status").json()["scores"] == 1
+        assert pooled_client.get("/pipeline/status?refresh=true").json()["scores"] == 2
+
+        # Normalized route labels prevent txid cardinality explosion in Prometheus metrics.
+        assert pooled_client.get(f"/tx/{txid(1)}").status_code == 200
+        assert pooled_client.get("/tx/not-a-txid").status_code == 422
+        metrics_body = pooled_client.get("/metrics")
+        assert metrics_body.status_code == 200
+        text = metrics_body.text
+        assert 'route="/tx/{txid}"' in text
+        assert txid(1) not in text
+        assert 'route="/pipeline/status"' in text
+    conn.close()
+

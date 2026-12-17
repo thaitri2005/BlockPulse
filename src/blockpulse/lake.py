@@ -20,7 +20,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 LAKE_SCHEMA_VERSION = 1
@@ -119,7 +119,7 @@ def _parse_time(value):
         moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if moment.tzinfo is None:
             raise ValueError("timestamp without time zone")
-        return moment.astimezone(timezone.utc)
+        return moment.astimezone(UTC)
     raise ValueError("timestamp must be an ISO 8601 string")
 
 
@@ -144,7 +144,7 @@ def _coerce(column: Column, value):
         try:
             return _parse_time(value)
         except ValueError as error:
-            raise ValueError(f"{column.name}: {error}")
+            raise ValueError(f"{column.name}: {error}") from error
     if kind == "array<string>" and isinstance(value, list) and all(isinstance(v, str) for v in value):
         return value
     raise ValueError(f"{column.name} has type {type(value).__name__}, expected {kind}")

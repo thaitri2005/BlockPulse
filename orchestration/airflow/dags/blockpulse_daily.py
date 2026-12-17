@@ -58,7 +58,7 @@ with DAG(
     lake = blockpulse("lake", f"process-pending --root {ROOT} --date {DAY} --no-compact")
     prepare_database = blockpulse("prepare_database", "db-init --create-database", pool=None)  # Postgres only
     load = blockpulse("load", f"process-pending --root {ROOT} --date {DAY} --load-db")
-    dbt_build = blockpulse("dbt_build", f"dbt --root {ROOT} build")
+    dbt_build = blockpulse("dbt_build", f"dbt --root {ROOT} --date {DAY} build")
 
     screen >> lake >> [load, dbt_build]
     prepare_database >> load

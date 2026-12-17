@@ -5,7 +5,7 @@ import pytest
 pytest.importorskip("duckdb")
 
 from blockpulse import collector, db  # noqa: E402
-from blockpulse.serving import rebuild_serving  # noqa: E402
+from blockpulse.serving import _signals, rebuild_serving, sync_serving  # noqa: E402
 from tests.test_collector import captured_layout  # noqa: E402
 
 PG_DSN = os.environ.get("BLOCKPULSE_TEST_DSN")
@@ -85,3 +85,57 @@ def test_serving_can_be_rebuilt_from_the_streamed_lake(tmp_path, transaction):
     without_run = lambda rows: sorted(row[1:] for row in rows)  # noqa: E731  (column 0 is run_id in both queries)
     assert without_run(from_stream["scores"]) == without_run(from_batch["scores"])
     assert [(r[0], *r[2:]) for r in from_stream["lifecycle_events"]] == [(r[0], *r[2:]) for r in from_batch["lifecycle_events"]]
+
+
+@needs_postgres
+def test_sync_serving_is_incremental_resolves_sessions_and_handles_compaction(tmp_path, transaction):
+    from blockpulse.lake_compact import compact_lake
+    from blockpulse.stream_lake import stream_to_lake
+    from tests.test_stream_lake import FakeConsumer, enriched_messages
+
+    layout = captured_layout(tmp_path, transaction, sessions=3)
+    assert collector.process_pending(layout)["failed"] == []
+    FakeConsumer.committed = {}
+    messages = enriched_messages(layout)
+    stream_lake = tmp_path / "lake-stream"
+    # First two messages only, then sync.
+    stream_to_lake(stream_lake, "g", "unused", consumer_factory=lambda _c: FakeConsumer(messages[:2]),
+                   idle_timeout=0.1, batch_messages=1)
+
+    with db.connect(PG_DSN) as connection:
+        fresh(connection)
+
+    first = sync_serving(layout.root, PG_DSN, lake_dir=stream_lake, resolve_sessions=True)
+    assert first["files_synced"] > 0 and first["scores_inserted"] == 2 and first["events_inserted"] == 2
+
+    # Repeating sync immediately skips all already-synced files.
+    repeat = sync_serving(layout.root, PG_DSN, lake_dir=stream_lake, resolve_sessions=True)
+    assert repeat["files_synced"] == 0 and repeat["files_skipped"] == first["files_synced"]
+    assert repeat["scores_inserted"] == 0 and repeat["events_inserted"] == 0
+
+    # Stream the rest, compact, and sync again: compacted files replace old micro-batch watermarks cleanly.
+    stream_to_lake(stream_lake, "g", "unused", consumer_factory=lambda _c: FakeConsumer(messages),
+                   idle_timeout=0.1, batch_messages=1)
+    compact_lake(stream_lake, include_latest=True)
+    second = sync_serving(layout.root, PG_DSN, lake_dir=stream_lake, resolve_sessions=True)
+    assert second["stale_watermarks_removed"] > 0 and second["scores_inserted"] == len(messages) - 2
+
+    with db.connect(PG_DSN) as connection:
+        synced_rows = snapshot(connection)
+        fresh(connection)
+    rebuild_serving(layout.root, PG_DSN)
+    with db.connect(PG_DSN) as connection:
+        batch_rows = snapshot(connection)
+
+    assert synced_rows["transactions"] == batch_rows["transactions"]
+    assert synced_rows["scores"] == batch_rows["scores"]  # run_id resolved to batch session folder names
+
+
+def test_historical_ruleset_versions_do_not_break_signal_reconstruction():
+    import json
+    signals_json, count, flagged = _signals(
+        {"n_in": 1, "n_out": 2}, ["future_rule"], "s1", ruleset_version="structural-rules-v0",
+    )
+    assert count == 1 and flagged is True
+    assert json.loads(signals_json) == [{"rule_id": "future_rule", "explanation": "Recorded by structural-rules-v0"}]
+

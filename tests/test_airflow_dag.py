@@ -68,6 +68,8 @@ def test_every_dag_task_runs_a_valid_blockpulse_command(monkeypatch):
         args = parser.parse_args(arguments)  # exits (fails the test) on an unknown command or flag
         if args.command == "process-pending":
             assert str(args.date) == "2026-10-13" and str(args.root).replace("\\", "/") == "/opt/blockpulse/data"
+        elif args.command == "dbt":
+            assert str(args.date) == "2026-10-13" and args.dbt_args == ["build"]
 
 
 def test_dag_order_retries_and_pool(monkeypatch):

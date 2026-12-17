@@ -31,6 +31,13 @@ def _kafka_call(label, action):
         raise RuntimeError(f"{label} failed: {error}") from error
 
 
+def _parse_seeds(value: str) -> tuple[int, ...]:
+    seeds = tuple(int(part.strip()) for part in value.split(",") if part.strip())
+    if not seeds:
+        raise ValueError("seeds must not be empty")
+    return seeds
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="blockpulse", description="Capture Bitcoin mempool observations and replay them locally.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -131,6 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--seed", type=int, default=7)
     train.add_argument("--trees", type=int, default=100)
     train.add_argument("--max-train-rows", type=int, default=50_000)
+    train.add_argument("--relative-fee", action="store_true",
+                       help="Include rolling-median-normalized fee rate feature (fee_rate_vs_median)")
     evaluate = commands.add_parser("evaluate-iforest", help="Calibrate an alert threshold, score the test split, and compare with the rules")
     evaluate.add_argument("manifest", type=Path)
     evaluate.add_argument("model", type=Path, help="Model directory from train-iforest")
@@ -144,6 +153,17 @@ def build_parser() -> argparse.ArgumentParser:
     sweep.add_argument("--root", type=Path, default=Path("data/screened"))
     sweep.add_argument("--seed", type=int, default=11)
     sweep.add_argument("--output", type=Path, help="New directory; default data/sweeps/<evaluation name>-seed<N>")
+    stability = commands.add_parser("gate-stability", help="Run train, evaluate, sweep, and promotion gate across multiple training seeds")
+    stability.add_argument("manifest", type=Path)
+    stability.add_argument("--root", type=Path, default=Path("data/screened"))
+    stability.add_argument("--output", type=Path, help="New directory; default data/evaluations/gate-stability-<manifest id>")
+    stability.add_argument("--seeds", type=_parse_seeds, default="1,2,3,5,7",
+                           help="Comma-separated training seeds (default: 1,2,3,5,7)")
+    stability.add_argument("--alerts-per-1000", type=float, default=25.0, help="Alert budget on calibration traffic")
+    stability.add_argument("--trees", type=int, default=100)
+    stability.add_argument("--max-train-rows", type=int, default=50_000)
+    stability.add_argument("--relative-fee", action="store_true",
+                           help="Include rolling-median-normalized fee rate feature (fee_rate_vs_median)")
     detectors = commands.add_parser("detectors", help="Package, register, promote, and roll back detector bundles")
     detectors.add_argument("--root", type=Path, default=Path("data/detectors"))
     actions = detectors.add_subparsers(dest="action", required=True)
@@ -193,10 +213,17 @@ def build_parser() -> argparse.ArgumentParser:
     lake_query.add_argument("--root", type=Path, default=Path("data"))
     dbt_parser = commands.add_parser("dbt", help="Run the dbt project on the lake, e.g. `blockpulse dbt build` or `dbt docs generate`")
     dbt_parser.add_argument("--root", type=Path, default=Path("data"))
+    dbt_parser.add_argument("--date", type=date.fromisoformat, help="Scope incremental runs via dbt var dts for this UTC date (YYYY-MM-DD)")
     dbt_parser.add_argument("dbt_args", nargs=argparse.REMAINDER, help="Arguments passed to dbt")
     rebuild = commands.add_parser("serving-rebuild", help="Rebuild the Postgres serving tables from the lake in bulk and swap them in")
     rebuild.add_argument("--root", type=Path, default=Path("data"))
     rebuild.add_argument("--lake", type=Path, help="Serve this lake folder instead of <root>/lake, for example data/lake-stream")
+    rebuild.add_argument("--resolve-sessions", action="store_true", help="Look up capture session names under <root>/raw for transactions without sessions")
+    serving_sync = commands.add_parser("serving-sync", help="Incrementally sync new lake Parquet files into the Postgres serving tables")
+    serving_sync.add_argument("--root", type=Path, default=Path("data"))
+    serving_sync.add_argument("--lake", type=Path, help="Sync this lake folder instead of <root>/lake, for example data/lake-stream")
+    serving_sync.add_argument("--resolve-sessions", action="store_true",
+                              help="Look up capture session names under <root>/raw for transactions without sessions")
     compact = commands.add_parser("compact-raw", help="Gzip the raw capture of every fully processed session (about 5x smaller)")
     compact.add_argument("--root", type=Path, default=Path("data"))
     lake_schema = commands.add_parser("lake-schema", help="Print the lake table schemas (the source for the Athena/Glue tables)")
@@ -255,364 +282,449 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, previous)
 
 
+def _run_capture(args: argparse.Namespace) -> tuple[dict, Path, int]:
+    from blockpulse.capture import CaptureConfig, capture
+
+    config = CaptureConfig(
+        url=args.url, subscription=args.subscription, duration=args.duration,
+        max_messages=args.max_messages, max_bytes=args.max_bytes,
+        max_reconnects=args.max_reconnects, open_timeout=args.open_timeout,
+    )
+    output = args.output or new_run_path(Path("data/raw"), "capture")
+    publisher = None
+    if args.command == "capture-kafka":
+        _kafka_call("Kafka topic initialization", lambda: create_m1_topics(args.bootstrap_servers))
+        publisher = RawKafkaPublisher(args.bootstrap_servers)
+    capture_error = None
+    summary = None
+    try:
+        summary = asyncio.run(capture(config, output, on_message=publisher if publisher else None))
+    except BaseException as error:
+        capture_error = error
+    if publisher is not None:
+        try:
+            kafka_summary = publisher.close()
+        except Exception as error:
+            kafka_summary = publisher.summary()
+            kafka_summary["status"] = "failed"
+            kafka_summary["error"] = str(error)
+            capture_error = capture_error or error
+        if summary is None:
+            try:
+                summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                summary = None
+        if summary is not None:
+            summary["kafka_publish"] = kafka_summary
+            from blockpulse.storage import write_summary
+
+            write_summary(output / "summary.json", summary)
+    if capture_error is not None:
+        raise capture_error
+    code = 130 if summary["stop_reason"] == "interrupted" else (0 if sum(summary["event_counts"].values()) else 3)
+    return summary, output, code
+
+
+def _run_offline(args: argparse.Namespace) -> tuple[dict, Path, int]:
+    if args.command == "process":
+        output = args.output or new_run_path(Path("data/processed"), "features")
+        summary = process_capture(args.source, output)
+        return summary, output, 0 if summary["features_written"] else 3
+    if args.command == "detect":
+        config = DetectorConfig(
+            many_outputs_min=args.many_outputs_min,
+            many_outputs_max_inputs=args.many_outputs_max_inputs,
+            many_inputs_min=args.many_inputs_min,
+            many_inputs_max_outputs=args.many_inputs_max_outputs,
+            repeated_value_min=args.repeated_value_min,
+            repeated_value_min_inputs=args.repeated_value_min_inputs,
+        )
+        output = args.output or new_run_path(Path("data/screened"), "detections")
+        summary = detect_features(args.source, output, config)
+        return summary, output, 0 if summary["rows_screened"] else 3
+    output = args.output or new_run_path(Path("data/labs"), "rule-lab")
+    summary = run_rule_lab(output)
+    return summary, output, 0 if summary["cases_matching_expected_rules"] == summary["scenario_count"] else 4
+
+
+def _run_db(args: argparse.Namespace) -> tuple[dict, None, int] | int:
+    if args.command == "serve":
+        try:
+            import uvicorn
+        except ImportError as error:
+            raise RuntimeError('uvicorn is not installed; run: pip install -e ".[m2]"') from error
+        uvicorn.run("blockpulse.api:create_default_app", factory=True, host=args.host, port=args.port)
+        return 0
+    from blockpulse import db
+
+    if args.command == "db-init":
+        def run_db_init():
+            created = db.create_database() if args.create_database else False
+            with db.connect() as connection:
+                return {"database_created": created, **db.apply_migrations(connection)}
+
+        return _kafka_call("Database initialization", run_db_init), None, 0
+    if args.command == "load-results":
+        from blockpulse.results import load_screened
+
+        run_id = args.run_id or (args.source if args.source.is_dir() else args.source.parent).resolve().name
+
+        def run_load():
+            with db.connect() as connection:
+                return load_screened(connection, args.source, run_id)
+
+        summary = _kafka_call("Result load", run_load)
+        return summary, None, 0 if summary["conflicts"] == 0 and summary["invalid"] == 0 else 4
+    if args.command == "load-events":
+        from blockpulse.lifecycle import load_events
+
+        def run_load_events():
+            with db.connect() as connection:
+                return load_events(connection, args.source)
+
+        summary = _kafka_call("Lifecycle load", run_load_events)
+        return summary, None, 0 if summary["invalid"] == 0 else 4
+    from blockpulse.trace import trace_transaction
+
+    def run_trace():
+        with db.connect() as connection:
+            return trace_transaction(connection, args.txid.lower(), args.capture)
+
+    summary = _kafka_call("Transaction trace", run_trace)
+    check = summary["replay_check"]
+    if args.brief:
+        flagged = [s["is_flagged"] for s in summary["scores"]]
+        print(f"status: {summary['transaction']['lifecycle_status']}; scores: {len(flagged)} ({sum(flagged)} flagged); "
+              f"lifecycle events: {', '.join(e['event_type'] for e in summary['lifecycle_events']) or 'none'}")
+        if check is not None:
+            print(f"archived features match stored features: {check['matches_stored_features']}")
+    else:
+        print(json.dumps(summary, indent=2, default=str))
+    return 0 if check is None or check["matches_stored_features"] is not False else 4
+
+
+def _run_ml(args: argparse.Namespace) -> tuple[dict, Path | None, int]:
+    if args.command == "verify-dataset":
+        from blockpulse.dataset import verify_manifest
+
+        summary = verify_manifest(json.loads(args.manifest.read_text(encoding="utf-8")), args.root)
+        return summary, None, 0 if summary["ok"] else 4
+    if args.command == "build-dataset":
+        from blockpulse.dataset import build_manifest, write_manifest
+
+        manifest = build_manifest(args.root, min_rows=args.min_rows)
+        path = args.output or Path("data/datasets") / f"dataset-{manifest['manifest_id'][:12]}.json"
+        created = write_manifest(manifest, path)
+        summary = {"manifest": str(path), "created": created, "manifest_id": manifest["manifest_id"],
+                   "splits": manifest["splits"], "excluded": manifest["excluded"]}
+        return summary, None, 0
+    if args.command == "train-iforest":
+        try:
+            from blockpulse.model import train_isolation_forest
+        except ImportError as error:
+            raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        output = args.output or Path("data/models") / f"iforest-{manifest['manifest_id'][:12]}-seed{args.seed}"
+        summary = train_isolation_forest(
+            manifest, args.root, output, seed=args.seed, n_estimators=args.trees,
+            max_train_rows=args.max_train_rows, relative_fee=args.relative_fee,
+        )
+        return summary, output, 0
+    if args.command == "evaluate-iforest":
+        try:
+            from blockpulse.evaluate import evaluate_detector
+        except ImportError as error:
+            raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        output = args.output or Path("data/evaluations") / f"{args.model.name}-budget{args.alerts_per_1000:g}"
+        return evaluate_detector(manifest, args.root, args.model, output, alerts_per_1000=args.alerts_per_1000), output, 0
+    if args.command == "sweep":
+        try:
+            from blockpulse.sweep import run_sweep
+        except ImportError as error:
+            raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        output = args.output or Path("data/sweeps") / f"{args.evaluation.name}-seed{args.seed}"
+        return run_sweep(manifest, args.root, args.model, args.evaluation, output, seed=args.seed), output, 0
+    if args.command == "gate-stability":
+        from blockpulse import registry
+
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        output = args.output or Path("data/evaluations") / f"gate-stability-{manifest['manifest_id'][:12]}"
+        try:
+            summary = registry.evaluate_gate_stability(
+                manifest, args.root, output, seeds=args.seeds, alerts_per_1000=args.alerts_per_1000,
+                n_estimators=args.trees, max_train_rows=args.max_train_rows, relative_fee=args.relative_fee,
+            )
+        except ImportError as error:
+            raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
+        return summary, output, 0
+    from blockpulse import registry
+
+    args.root.mkdir(parents=True, exist_ok=True)
+    code = 0
+    if args.action == "package-rules":
+        config = DetectorConfig(many_outputs_min=args.many_outputs_min, many_inputs_min=args.many_inputs_min)
+        directory = registry.package_rules(args.root, config)
+        summary = {"bundle": str(directory), "registered": registry.register(args.root, directory)}
+    elif args.action == "package-model":
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        directory = registry.package_model(manifest, args.screened_root, args.model, args.evaluation, args.sweep, args.root)
+        summary = {"bundle": str(directory), "registered": registry.register(args.root, directory)}
+    elif args.action == "promote":
+        summary = registry.promote(args.root, args.detector_id, args.reason)
+        code = 0 if summary["promoted"] or summary.get("note") else 4
+    elif args.action == "rollback":
+        summary = registry.rollback(args.root, args.reason)
+    else:
+        events = registry.read_events(args.root)
+        current = registry.state(events)
+        summary = {"champion": current["champion"], "previous_champions": current["previous_champions"],
+                   "registered": {k: v["family"] for k, v in current["registered"].items()}, "recent_events": events[-8:]}
+    return summary, None, code
+
+
+def _run_collector(args: argparse.Namespace) -> tuple[dict, None, int]:
+    from datetime import datetime
+
+    from blockpulse import collector
+
+    layout = collector.Layout(args.root)
+    if args.command == "collect":
+        summary = collector.collect(layout, duration=args.duration, url=args.url, prefix=args.prefix,
+                                    load_db=args.load_db, min_free_gib=args.min_free_gib)
+        code = 130 if summary["capture"]["stop_reason"] == "interrupted" else (4 if summary["processing"]["failed"] else 0)
+        return summary, None, code
+    if args.command == "collect-loop":
+        until = datetime.fromisoformat(args.until.replace("Z", "+00:00")) if args.until else None
+        if until is not None and until.tzinfo is None:
+            raise ValueError("--until needs a time zone, for example 2026-10-19T04:00:00Z")
+        summary = collector.collect_loop(layout, session_seconds=args.session_seconds, url=args.url, prefix=args.prefix,
+                                         until=until, max_sessions=args.max_sessions, min_free_gib=args.min_free_gib)
+        return summary, None, 130 if summary["stop_reason"] == "interrupted" else 0
+    if args.command == "process-pending":
+        summary = collector.process_pending(layout, load_db=args.load_db, lake=not args.no_lake, on=args.date,
+                                            compact=not args.no_compact)
+        return summary, None, 0 if not summary["failed"] else 4
+    summary = collector.sync_pending(layout, bucket=args.bucket, prefix=args.prefix)
+    return summary, None, 0 if not summary["failed"] else 4
+
+
+def _run_lake(args: argparse.Namespace) -> tuple[dict, None, int] | int:
+    if args.command == "lake-compact":
+        from blockpulse.lake_compact import compact_lake
+
+        return compact_lake(args.lake, include_latest=args.include_latest), None, 0
+    if args.command == "lake-query":
+        try:
+            from blockpulse.analytics import run_query
+        except ImportError as error:
+            raise RuntimeError('duckdb is not installed; run: pip install -e ".[analytics]"') from error
+        return run_query(args.root, args.query), None, 0
+    if args.command == "dbt":
+        from blockpulse.warehouse import run_dbt
+
+        return 0 if run_dbt(args.root, args.dbt_args or ["build"], on=args.date) else 1
+    if args.command == "serving-rebuild":
+        from blockpulse.serving import rebuild_serving
+
+        summary = _kafka_call(
+            "Serving rebuild",
+            lambda: rebuild_serving(args.root, lake_dir=args.lake, resolve_sessions=args.resolve_sessions),
+        )
+        return summary, None, 0
+    if args.command == "serving-sync":
+        from blockpulse.serving import sync_serving
+
+        summary = _kafka_call(
+            "Serving sync",
+            lambda: sync_serving(args.root, lake_dir=args.lake, resolve_sessions=args.resolve_sessions),
+        )
+        return summary, None, 0
+    if args.command == "compact-raw":
+        from blockpulse import collector
+        from blockpulse.storage import compress_capture
+
+        layout = collector.Layout(args.root)
+        pending = set(collector.pending_sessions(layout))
+        saved, compacted, skipped = 0, 0, []
+        for name in collector.finished_captures(layout):
+            if name in pending:  # not fully processed yet: leave it for process-pending
+                skipped.append(name)
+                continue
+            bytes_saved = compress_capture(layout.raw / name)
+            saved += bytes_saved
+            compacted += bytes_saved > 0
+        return {"sessions_compacted": compacted, "gb_saved": round(saved / 1e9, 2), "skipped_unprocessed": skipped}, None, 0
+    from blockpulse.lake import glue_columns
+
+    text = json.dumps(glue_columns(), indent=2) + "\n"
+    if args.output:
+        args.output.write_text(text, encoding="utf-8", newline="\n")
+        print(f"Wrote {args.output}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def _run_ops(args: argparse.Namespace) -> tuple[dict, Path, int]:
+    if args.command == "benchmark":
+        from blockpulse import benchmark
+
+        raw_root = args.root / "raw"
+        sessions = sorted(p for p in raw_root.glob(f"{args.sessions}*") if (p / "summary.json").is_file())[:args.limit]
+        if not sessions:
+            raise ValueError(f"No finished captures under {raw_root} start with {args.sessions!r}")
+        if args.path == "batch":
+            work = args.output / f"work-{benchmark.utc_now()[:19].replace(':', '').replace('-', '')}"
+            report = benchmark.benchmark_batch(sessions, work)
+        else:
+            report = benchmark.benchmark_streaming(sessions, args.bootstrap_servers)
+        output = benchmark.write_report(report, args.output)  # save the numbers before any cleanup
+        if args.path == "batch":
+            shutil.rmtree(work, ignore_errors=True)  # scratch copies only
+        summary = {k: report[k] for k in ("input", "seconds", "throughput")}
+        if "end_to_end_latency_ms" in report:
+            summary["end_to_end_latency_ms"] = report["end_to_end_latency_ms"]
+        return summary, output, 0
+    if args.command == "drill":
+        from blockpulse import drills
+
+        if args.name == "postgres-crash":
+            report = drills.drill_postgres_crash(args.screened, args.admin_dsn)
+        elif args.name == "kafka-verify":
+            if not args.published:
+                raise ValueError("kafka-verify needs --published")
+            report = drills.verify_kafka(args.bootstrap_servers, args.published, args.output / "archive")
+        elif args.name.startswith("k8s-"):
+            from blockpulse import k8s_drills
+
+            run = {"k8s-enrich-kill": k8s_drills.drill_enrich_kill, "k8s-broker-kill": k8s_drills.drill_broker_kill,
+                   "k8s-postgres-kill": k8s_drills.drill_postgres_kill}[args.name]
+            report = run(keep=args.keep, **({"messages": args.messages} if args.messages else {}))
+        else:
+            sessions = sorted(p for p in (args.root / "raw").glob(f"{args.sessions}*") if (p / "summary.json").is_file())[:args.limit]
+            if not sessions:
+                raise ValueError(f"No finished captures start with {args.sessions!r}")
+            work = args.output / f"work-{args.name}-{drills.utc_now()[:19].replace(':', '').replace('-', '')}"
+            run = drills.drill_enrich_crash if args.name == "enrich-crash" else drills.drill_broker_restart
+            report = run(sessions, args.bootstrap_servers, work)
+        output = drills.write_report(report, args.output)
+        summary = {"drill": report["drill"], "passed": report["passed"],
+                   "checks": [f"{'PASS' if c['passed'] else 'FAIL'} {c['check']}" for c in report["checks"]]}
+        return summary, output, 0 if report["passed"] else 4
+    from blockpulse.synth import generate_capture
+
+    output = args.output
+    summary = generate_capture(output, messages=args.messages, seed=args.seed, transactions_per_message=args.transactions_per_message)
+    return summary, output, 0
+
+
+def _run_kafka(args: argparse.Namespace) -> tuple[dict, Path | None, int]:
+    if args.command == "kafka-init":
+        return _kafka_call("Kafka topic initialization", lambda: create_m1_topics(args.bootstrap_servers)), None, 0
+    if args.command == "kafka-replay":
+        return _kafka_call("Kafka capture replay", lambda: publish_capture(args.source, args.bootstrap_servers)), None, 0
+    if args.command == "kafka-enrich":
+        from blockpulse.enrichment import RateLimitedEnricher
+        from blockpulse.kafka_workers import enrich_topic
+
+        enricher = RateLimitedEnricher(
+            api_base=args.api_base, requests_per_second=args.requests_per_second,
+            max_requests=args.max_requests,
+        )
+        metrics = None
+        if args.metrics_port:
+            from blockpulse.metrics import EnrichmentMetrics
+
+            metrics = EnrichmentMetrics(args.metrics_port)
+        summary = _kafka_call("Kafka enrichment worker", lambda: enrich_topic(
+            args.group_id, args.bootstrap_servers, enricher=enricher,
+            max_messages=args.max_messages, idle_timeout=args.idle_timeout, metrics=metrics,
+        ))
+        return summary, None, 0
+    if args.command == "kafka-lake":
+        from blockpulse.stream_lake import stream_to_lake
+
+        output = args.lake
+        metrics = None
+        if args.metrics_port:
+            from blockpulse.metrics import StreamLakeMetrics
+
+            metrics = StreamLakeMetrics(args.metrics_port)
+        summary = _kafka_call("Kafka lake sink", lambda: stream_to_lake(
+            args.lake, args.group_id, args.bootstrap_servers, batch_messages=args.batch_messages,
+            batch_seconds=args.batch_seconds, idle_timeout=args.idle_timeout, max_messages=args.max_messages,
+            metrics=metrics))
+        return summary, output, 0
+    if args.command == "kafka-parquet":
+        from blockpulse.parquet_archive import archive_enriched_to_parquet
+
+        output = args.output
+        summary = _kafka_call("Kafka Parquet archive", lambda: archive_enriched_to_parquet(
+            args.output, args.group_id, args.bootstrap_servers,
+            max_messages=args.max_messages, idle_timeout=args.idle_timeout,
+        ))
+        return summary, output, 0
+    output = args.output
+    summary = _kafka_call(
+        "Kafka archive consumer",
+        lambda: archive_topic(
+            args.output, args.group_id, args.bootstrap_servers,
+            max_messages=args.max_messages, idle_timeout=args.idle_timeout,
+        ),
+    )
+    return summary, output, 0
+
+
+_COMMAND_GROUPS = {
+    "capture": _run_capture,
+    "capture-kafka": _run_capture,
+    "process": _run_offline,
+    "detect": _run_offline,
+    "lab": _run_offline,
+    "db-init": _run_db,
+    "load-results": _run_db,
+    "load-events": _run_db,
+    "serve": _run_db,
+    "trace": _run_db,
+    "verify-dataset": _run_ml,
+    "build-dataset": _run_ml,
+    "train-iforest": _run_ml,
+    "evaluate-iforest": _run_ml,
+    "sweep": _run_ml,
+    "gate-stability": _run_ml,
+    "detectors": _run_ml,
+    "collect": _run_collector,
+    "collect-loop": _run_collector,
+    "process-pending": _run_collector,
+    "sync-pending": _run_collector,
+    "lake-compact": _run_lake,
+    "lake-query": _run_lake,
+    "dbt": _run_lake,
+    "serving-rebuild": _run_lake,
+    "serving-sync": _run_lake,
+    "compact-raw": _run_lake,
+    "lake-schema": _run_lake,
+    "benchmark": _run_ops,
+    "drill": _run_ops,
+    "synth-capture": _run_ops,
+    "kafka-init": _run_kafka,
+    "kafka-replay": _run_kafka,
+    "kafka-enrich": _run_kafka,
+    "kafka-lake": _run_kafka,
+    "kafka-parquet": _run_kafka,
+    "kafka-archive": _run_kafka,
+}
+
+
 def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command in ("capture", "capture-kafka"):
-            from blockpulse.capture import CaptureConfig, capture
-            config = CaptureConfig(
-                url=args.url, subscription=args.subscription, duration=args.duration,
-                max_messages=args.max_messages, max_bytes=args.max_bytes,
-                max_reconnects=args.max_reconnects, open_timeout=args.open_timeout,
-            )
-            output = args.output or new_run_path(Path("data/raw"), "capture")
-            publisher = None
-            if args.command == "capture-kafka":
-                _kafka_call("Kafka topic initialization", lambda: create_m1_topics(args.bootstrap_servers))
-                publisher = RawKafkaPublisher(args.bootstrap_servers)
-            capture_error = None
-            summary = None
-            try:
-                summary = asyncio.run(capture(config, output, on_message=publisher if publisher else None))
-            except BaseException as error:
-                capture_error = error
-            if publisher is not None:
-                try:
-                    kafka_summary = publisher.close()
-                except Exception as error:
-                    kafka_summary = publisher.summary()
-                    kafka_summary["status"] = "failed"
-                    kafka_summary["error"] = str(error)
-                    capture_error = capture_error or error
-                if summary is None:
-                    try:
-                        summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        summary = None
-                if summary is not None:
-                    summary["kafka_publish"] = kafka_summary
-                    from blockpulse.storage import write_summary
-                    write_summary(output / "summary.json", summary)
-            if capture_error is not None:
-                raise capture_error
-            code = 130 if summary["stop_reason"] == "interrupted" else (0 if sum(summary["event_counts"].values()) else 3)
-        elif args.command in ("process", "detect", "lab"):
-            if args.command == "process":
-                output = args.output or new_run_path(Path("data/processed"), "features")
-                summary = process_capture(args.source, output)
-                code = 0 if summary["features_written"] else 3
-            elif args.command == "detect":
-                config = DetectorConfig(
-                    many_outputs_min=args.many_outputs_min,
-                    many_outputs_max_inputs=args.many_outputs_max_inputs,
-                    many_inputs_min=args.many_inputs_min,
-                    many_inputs_max_outputs=args.many_inputs_max_outputs,
-                    repeated_value_min=args.repeated_value_min,
-                    repeated_value_min_inputs=args.repeated_value_min_inputs,
-                )
-                output = args.output or new_run_path(Path("data/screened"), "detections")
-                summary = detect_features(args.source, output, config)
-                code = 0 if summary["rows_screened"] else 3
-            else:
-                output = args.output or new_run_path(Path("data/labs"), "rule-lab")
-                summary = run_rule_lab(output)
-                code = 0 if summary["cases_matching_expected_rules"] == summary["scenario_count"] else 4
-        elif args.command == "db-init":
-            from blockpulse import db
-            output = None
-
-            def run_db_init():
-                created = db.create_database() if args.create_database else False
-                with db.connect() as connection:
-                    return {"database_created": created, **db.apply_migrations(connection)}
-            summary = _kafka_call("Database initialization", run_db_init)
-            code = 0
-        elif args.command == "load-results":
-            from blockpulse import db
-            from blockpulse.results import load_screened
-            output = None
-            run_id = args.run_id or (args.source if args.source.is_dir() else args.source.parent).resolve().name
-
-            def run_load():
-                with db.connect() as connection:
-                    return load_screened(connection, args.source, run_id)
-            summary = _kafka_call("Result load", run_load)
-            code = 0 if summary["conflicts"] == 0 and summary["invalid"] == 0 else 4
-        elif args.command == "load-events":
-            from blockpulse import db
-            from blockpulse.lifecycle import load_events
-            output = None
-
-            def run_load_events():
-                with db.connect() as connection:
-                    return load_events(connection, args.source)
-            summary = _kafka_call("Lifecycle load", run_load_events)
-            code = 0 if summary["invalid"] == 0 else 4
-        elif args.command == "serve":
-            try:
-                import uvicorn
-            except ImportError as error:
-                raise RuntimeError('uvicorn is not installed; run: pip install -e ".[m2]"') from error
-            uvicorn.run("blockpulse.api:create_default_app", factory=True, host=args.host, port=args.port)
-            return 0
-        elif args.command == "trace":
-            from blockpulse import db
-            from blockpulse.trace import trace_transaction
-            output = None
-
-            def run_trace():
-                with db.connect() as connection:
-                    return trace_transaction(connection, args.txid.lower(), args.capture)
-            summary = _kafka_call("Transaction trace", run_trace)
-            check = summary["replay_check"]
-            if args.brief:
-                flagged = [s["is_flagged"] for s in summary["scores"]]
-                print(f"status: {summary['transaction']['lifecycle_status']}; scores: {len(flagged)} ({sum(flagged)} flagged); "
-                      f"lifecycle events: {', '.join(e['event_type'] for e in summary['lifecycle_events']) or 'none'}")
-                if check is not None:
-                    print(f"archived features match stored features: {check['matches_stored_features']}")
-            else:
-                print(json.dumps(summary, indent=2, default=str))
-            return 0 if check is None or check["matches_stored_features"] is not False else 4
-        elif args.command == "verify-dataset":
-            from blockpulse.dataset import verify_manifest
-            output = None
-            summary = verify_manifest(json.loads(args.manifest.read_text(encoding="utf-8")), args.root)
-            code = 0 if summary["ok"] else 4
-        elif args.command == "build-dataset":
-            from blockpulse.dataset import build_manifest, write_manifest
-            output = None
-            manifest = build_manifest(args.root, min_rows=args.min_rows)
-            path = args.output or Path("data/datasets") / f"dataset-{manifest['manifest_id'][:12]}.json"
-            created = write_manifest(manifest, path)
-            summary = {"manifest": str(path), "created": created, "manifest_id": manifest["manifest_id"],
-                       "splits": manifest["splits"], "excluded": manifest["excluded"]}
-            code = 0
-        elif args.command == "train-iforest":
-            try:
-                from blockpulse.model import train_isolation_forest
-            except ImportError as error:
-                raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
-            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-            output = args.output or Path("data/models") / f"iforest-{manifest['manifest_id'][:12]}-seed{args.seed}"
-            summary = train_isolation_forest(manifest, args.root, output, seed=args.seed, n_estimators=args.trees,
-                                             max_train_rows=args.max_train_rows)
-            code = 0
-        elif args.command == "evaluate-iforest":
-            try:
-                from blockpulse.evaluate import evaluate_detector
-            except ImportError as error:
-                raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
-            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-            output = args.output or Path("data/evaluations") / f"{args.model.name}-budget{args.alerts_per_1000:g}"
-            summary = evaluate_detector(manifest, args.root, args.model, output, alerts_per_1000=args.alerts_per_1000)
-            code = 0
-        elif args.command == "sweep":
-            try:
-                from blockpulse.sweep import run_sweep
-            except ImportError as error:
-                raise RuntimeError('scikit-learn is not installed; run: pip install -e ".[ml]"') from error
-            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-            output = args.output or Path("data/sweeps") / f"{args.evaluation.name}-seed{args.seed}"
-            summary = run_sweep(manifest, args.root, args.model, args.evaluation, output, seed=args.seed)
-            code = 0
-        elif args.command == "detectors":
-            from blockpulse import registry
-            output = None
-            args.root.mkdir(parents=True, exist_ok=True)
-            code = 0
-            if args.action == "package-rules":
-                config = DetectorConfig(many_outputs_min=args.many_outputs_min, many_inputs_min=args.many_inputs_min)
-                directory = registry.package_rules(args.root, config)
-                summary = {"bundle": str(directory), "registered": registry.register(args.root, directory)}
-            elif args.action == "package-model":
-                manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-                directory = registry.package_model(manifest, args.screened_root, args.model, args.evaluation, args.sweep, args.root)
-                summary = {"bundle": str(directory), "registered": registry.register(args.root, directory)}
-            elif args.action == "promote":
-                summary = registry.promote(args.root, args.detector_id, args.reason)
-                code = 0 if summary["promoted"] or summary.get("note") else 4
-            elif args.action == "rollback":
-                summary = registry.rollback(args.root, args.reason)
-            else:
-                events = registry.read_events(args.root)
-                current = registry.state(events)
-                summary = {"champion": current["champion"], "previous_champions": current["previous_champions"],
-                           "registered": {k: v["family"] for k, v in current["registered"].items()}, "recent_events": events[-8:]}
-        elif args.command in ("collect", "collect-loop", "process-pending", "sync-pending"):
-            from datetime import datetime
-
-            from blockpulse import collector
-            output = None
-            layout = collector.Layout(args.root)
-            if args.command == "collect":
-                summary = collector.collect(layout, duration=args.duration, url=args.url, prefix=args.prefix,
-                                            load_db=args.load_db, min_free_gib=args.min_free_gib)
-                code = 130 if summary["capture"]["stop_reason"] == "interrupted" else (4 if summary["processing"]["failed"] else 0)
-            elif args.command == "collect-loop":
-                until = datetime.fromisoformat(args.until.replace("Z", "+00:00")) if args.until else None
-                if until is not None and until.tzinfo is None:
-                    raise ValueError("--until needs a time zone, for example 2026-10-19T04:00:00Z")
-                summary = collector.collect_loop(layout, session_seconds=args.session_seconds, url=args.url, prefix=args.prefix,
-                                                 until=until, max_sessions=args.max_sessions, min_free_gib=args.min_free_gib)
-                code = 130 if summary["stop_reason"] == "interrupted" else 0
-            elif args.command == "process-pending":
-                summary = collector.process_pending(layout, load_db=args.load_db, lake=not args.no_lake, on=args.date,
-                                                     compact=not args.no_compact)
-                code = 0 if not summary["failed"] else 4
-            else:
-                summary = collector.sync_pending(layout, bucket=args.bucket, prefix=args.prefix)
-                code = 0 if not summary["failed"] else 4
-        elif args.command == "lake-compact":
-            from blockpulse.lake_compact import compact_lake
-            output = None
-            summary = compact_lake(args.lake, include_latest=args.include_latest)
-            code = 0
-        elif args.command == "lake-query":
-            try:
-                from blockpulse.analytics import run_query
-            except ImportError as error:
-                raise RuntimeError('duckdb is not installed; run: pip install -e ".[analytics]"') from error
-            output = None
-            summary = run_query(args.root, args.query)
-            code = 0
-        elif args.command == "dbt":
-            from blockpulse.warehouse import run_dbt
-            return 0 if run_dbt(args.root, args.dbt_args or ["build"]) else 1
-        elif args.command == "serving-rebuild":
-            from blockpulse.serving import rebuild_serving
-            output = None
-            summary = _kafka_call("Serving rebuild", lambda: rebuild_serving(args.root, lake_dir=args.lake))
-            code = 0
-        elif args.command == "compact-raw":
-            from blockpulse import collector
-            from blockpulse.storage import compress_capture
-            output = None
-            layout = collector.Layout(args.root)
-            pending = set(collector.pending_sessions(layout))
-            saved, compacted, skipped = 0, 0, []
-            for name in collector.finished_captures(layout):
-                if name in pending:  # not fully processed yet: leave it for process-pending
-                    skipped.append(name)
-                    continue
-                bytes_saved = compress_capture(layout.raw / name)
-                saved += bytes_saved
-                compacted += bytes_saved > 0
-            summary = {"sessions_compacted": compacted, "gb_saved": round(saved / 1e9, 2), "skipped_unprocessed": skipped}
-            code = 0
-        elif args.command == "lake-schema":
-            from blockpulse.lake import glue_columns
-            text = json.dumps(glue_columns(), indent=2) + "\n"
-            if args.output:
-                args.output.write_text(text, encoding="utf-8", newline="\n")
-                print(f"Wrote {args.output}")
-            else:
-                print(text, end="")
-            return 0
-        elif args.command == "benchmark":
-            from blockpulse import benchmark
-            raw_root = args.root / "raw"
-            sessions = sorted(p for p in raw_root.glob(f"{args.sessions}*") if (p / "summary.json").is_file())[:args.limit]
-            if not sessions:
-                raise ValueError(f"No finished captures under {raw_root} start with {args.sessions!r}")
-            if args.path == "batch":
-                work = args.output / f"work-{benchmark.utc_now()[:19].replace(':', '').replace('-', '')}"
-                report = benchmark.benchmark_batch(sessions, work)
-            else:
-                report = benchmark.benchmark_streaming(sessions, args.bootstrap_servers)
-            output = benchmark.write_report(report, args.output)  # save the numbers before any cleanup
-            if args.path == "batch":
-                shutil.rmtree(work, ignore_errors=True)  # scratch copies only
-            summary = {k: report[k] for k in ("input", "seconds", "throughput")}
-            if "end_to_end_latency_ms" in report:
-                summary["end_to_end_latency_ms"] = report["end_to_end_latency_ms"]
-            code = 0
-        elif args.command == "drill":
-            from blockpulse import drills
-            if args.name == "postgres-crash":
-                report = drills.drill_postgres_crash(args.screened, args.admin_dsn)
-            elif args.name == "kafka-verify":
-                if not args.published:
-                    raise ValueError("kafka-verify needs --published")
-                report = drills.verify_kafka(args.bootstrap_servers, args.published, args.output / "archive")
-            elif args.name.startswith("k8s-"):
-                from blockpulse import k8s_drills
-                run = {"k8s-enrich-kill": k8s_drills.drill_enrich_kill, "k8s-broker-kill": k8s_drills.drill_broker_kill,
-                       "k8s-postgres-kill": k8s_drills.drill_postgres_kill}[args.name]
-                report = run(keep=args.keep, **({"messages": args.messages} if args.messages else {}))
-            else:
-                sessions = sorted(p for p in (args.root / "raw").glob(f"{args.sessions}*") if (p / "summary.json").is_file())[:args.limit]
-                if not sessions:
-                    raise ValueError(f"No finished captures start with {args.sessions!r}")
-                work = args.output / f"work-{args.name}-{drills.utc_now()[:19].replace(':', '').replace('-', '')}"
-                run = drills.drill_enrich_crash if args.name == "enrich-crash" else drills.drill_broker_restart
-                report = run(sessions, args.bootstrap_servers, work)
-            output = drills.write_report(report, args.output)
-            summary = {"drill": report["drill"], "passed": report["passed"],
-                       "checks": [f"{'PASS' if c['passed'] else 'FAIL'} {c['check']}" for c in report["checks"]]}
-            code = 0 if report["passed"] else 4
-        elif args.command == "synth-capture":
-            from blockpulse.synth import generate_capture
-            output = args.output
-            summary = generate_capture(output, messages=args.messages, seed=args.seed, transactions_per_message=args.transactions_per_message)
-            code = 0
-        elif args.command == "kafka-init":
-            output = None
-            summary = _kafka_call("Kafka topic initialization", lambda: create_m1_topics(args.bootstrap_servers))
-            code = 0
-        elif args.command == "kafka-replay":
-            output = None
-            summary = _kafka_call(
-                "Kafka capture replay", lambda: publish_capture(args.source, args.bootstrap_servers),
-            )
-            code = 0
-        elif args.command == "kafka-enrich":
-            from blockpulse.enrichment import RateLimitedEnricher
-            from blockpulse.kafka_workers import enrich_topic
-            output = None
-            enricher = RateLimitedEnricher(
-                api_base=args.api_base, requests_per_second=args.requests_per_second,
-                max_requests=args.max_requests,
-            )
-            metrics = None
-            if args.metrics_port:
-                from blockpulse.metrics import EnrichmentMetrics
-                metrics = EnrichmentMetrics(args.metrics_port)
-            summary = _kafka_call("Kafka enrichment worker", lambda: enrich_topic(
-                args.group_id, args.bootstrap_servers, enricher=enricher,
-                max_messages=args.max_messages, idle_timeout=args.idle_timeout, metrics=metrics,
-            ))
-            code = 0
-        elif args.command == "kafka-lake":
-            from blockpulse.stream_lake import stream_to_lake
-            output = args.lake
-            metrics = None
-            if args.metrics_port:
-                from blockpulse.metrics import StreamLakeMetrics
-                metrics = StreamLakeMetrics(args.metrics_port)
-            summary = _kafka_call("Kafka lake sink", lambda: stream_to_lake(
-                args.lake, args.group_id, args.bootstrap_servers, batch_messages=args.batch_messages,
-                batch_seconds=args.batch_seconds, idle_timeout=args.idle_timeout, max_messages=args.max_messages,
-                metrics=metrics))
-            code = 0
-        elif args.command == "kafka-parquet":
-            from blockpulse.parquet_archive import archive_enriched_to_parquet
-            output = args.output
-            summary = _kafka_call("Kafka Parquet archive", lambda: archive_enriched_to_parquet(
-                args.output, args.group_id, args.bootstrap_servers,
-                max_messages=args.max_messages, idle_timeout=args.idle_timeout,
-            ))
-            code = 0
-        else:
-            output = args.output
-            summary = _kafka_call(
-                "Kafka archive consumer",
-                lambda: archive_topic(
-                    args.output, args.group_id, args.bootstrap_servers,
-                    max_messages=args.max_messages, idle_timeout=args.idle_timeout,
-                ),
-            )
-            code = 0
+        result = _COMMAND_GROUPS[args.command](args)
+        if isinstance(result, int):
+            return result
+        summary, output, code = result
         print(json.dumps(summary, indent=2))
         if output is not None:
             print(f"Saved to: {output.resolve()}")

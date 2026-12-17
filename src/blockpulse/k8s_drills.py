@@ -51,7 +51,10 @@ def remove() -> None:
 
 def run_pod(name: str, shell: str, *, image: str = "blockpulse:dev", timeout: float = 600) -> str:
     """Run one shell command in a pod with the BlockPulse image, wait for it to finish, return its output."""
-    _kubectl("run", name, f"--image={image}", "--image-pull-policy=IfNotPresent", "--restart=Never", "--command", "--", "sh", "-c", shell)
+    _kubectl(
+        "run", name, f"--image={image}", "--image-pull-policy=IfNotPresent", "--restart=Never",
+        "--labels=app.kubernetes.io/name=blockpulse", "--command", "--", "sh", "-c", shell,
+    )
     deadline = time.monotonic() + timeout
     phase = ""
     while time.monotonic() < deadline:
@@ -239,7 +242,10 @@ def load_job_manifest(name: str, run_id: str, messages: int, image: str = "block
                  "envFrom": [{"secretRef": {"name": f"{RELEASE}-app"}}],
                  "securityContext": {"runAsNonRoot": True, "allowPrivilegeEscalation": False}}
     return {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "namespace": NAMESPACE},
-            "spec": {"backoffLimit": 6, "template": {"spec": {"restartPolicy": "Never", "containers": [container]}}}}
+            "spec": {"backoffLimit": 6, "template": {
+                "metadata": {"labels": {"app.kubernetes.io/name": "blockpulse"}},
+                "spec": {"restartPolicy": "Never", "containers": [container]},
+            }}}
 
 
 def _start_load(name: str, run_id: str, messages: int) -> None:

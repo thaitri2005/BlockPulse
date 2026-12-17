@@ -5,7 +5,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from blockpulse.events import reject_nonfinite
@@ -14,7 +14,7 @@ from blockpulse.storage import write_summary
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def _canonical_hash(row):

@@ -72,6 +72,7 @@ sink:
 prometheus:
   image: prom/prometheus:v3.5.0
   retention: 7d
+  storage: ""  # set e.g. 2Gi to attach a PersistentVolumeClaim instead of emptyDir
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 256Mi}
@@ -82,3 +83,8 @@ maintenance:
   # Also rebuild Postgres from the streamed lake after compacting. Off by default because it replaces what the
   # API and dashboards serve with the streamed data only.
   serveStreamedLake: false
+  # Incrementally load new lake Parquet files into Postgres after compacting (preserves historical data).
+  syncStreamedLake: false
+
+networkPolicy:
+  enabled: true

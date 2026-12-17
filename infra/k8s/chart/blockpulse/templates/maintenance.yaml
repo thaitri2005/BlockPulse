@@ -42,6 +42,8 @@ spec:
                   python -m blockpulse lake-compact --lake /data/lake-stream
                   {{- if .Values.maintenance.serveStreamedLake }}
                   && python -m blockpulse serving-rebuild --root /data --lake /data/lake-stream
+                  {{- else if .Values.maintenance.syncStreamedLake }}
+                  && python -m blockpulse serving-sync --root /data --lake /data/lake-stream
                   {{- end }}
               envFrom:
                 - secretRef:

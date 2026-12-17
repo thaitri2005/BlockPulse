@@ -1,0 +1,52 @@
+{{- if gt (int .Values.api.replicas) 1 }}
+{{- $apiCtx := dict "root" . "component" "api" -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "blockpulse.name" $apiCtx }}
+  labels: {{- include "blockpulse.labels" $apiCtx | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {{- include "blockpulse.selector" $apiCtx | nindent 6 }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- $pgCtx := dict "root" . "component" "postgres" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "blockpulse.name" $pgCtx }}
+  labels: {{- include "blockpulse.labels" $pgCtx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "blockpulse.selector" $pgCtx | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: blockpulse
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- $kafkaCtx := dict "root" . "component" "kafka" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "blockpulse.name" $kafkaCtx }}
+  labels: {{- include "blockpulse.labels" $kafkaCtx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "blockpulse.selector" $kafkaCtx | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: blockpulse
+      ports:
+        - protocol: TCP
+          port: 9092
+{{- end }}

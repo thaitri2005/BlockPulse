@@ -4,7 +4,7 @@ import base64
 import json
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from blockpulse.kafka_pipeline import (
     DEFAULT_BOOTSTRAP_SERVERS,
@@ -17,7 +17,7 @@ from blockpulse.kafka_pipeline import (
 
 
 def _log(event, **fields):
-    row = {"timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "level": "INFO", "event": event, **fields}
+    row = {"timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"), "level": "INFO", "event": event, **fields}
     print(json.dumps(row, separators=(",", ":"), allow_nan=False), file=sys.stderr, flush=True)
 
 

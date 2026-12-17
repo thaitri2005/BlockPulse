@@ -40,3 +40,15 @@ def test_stream_sink_reports_to_metrics(tmp_path, transaction):
     assert sample(metrics, "blockpulse_messages_consumed_total") == summary["messages"]
     assert sample(metrics, "blockpulse_rows_written_total", {"table": "lifecycle_events"}) == summary["lifecycle_events_written"]
     assert collector  # imported for the layout helper
+
+
+def test_api_metrics_observes_and_renders():
+    from blockpulse.metrics import ApiMetrics
+    metrics = ApiMetrics()
+    metrics.observe("GET", "/alerts", 200, 0.015)
+    metrics.observe("GET", "/alerts", 200, 0.025)
+    assert sample(metrics, "blockpulse_api_requests_total", {"method": "GET", "route": "/alerts", "status": "200"}) == 2
+    assert sample(metrics, "blockpulse_api_request_duration_seconds_count", {"method": "GET", "route": "/alerts"}) == 2
+    payload, content_type = metrics.render()
+    assert b"blockpulse_api_requests_total" in payload and "text/plain" in content_type
+

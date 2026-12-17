@@ -64,3 +64,43 @@ def extract_features(transaction: dict) -> dict:
         "round_amount_fraction": round(round_amount_fraction, 6),
         "rbf_signaled": rbf_signaled,
     }
+
+
+MIN_MEDIAN_FEE_RATE_SAT_VB = 0.1
+
+
+def relative_fee_rates(rows: list[dict], *, window: int = 200,
+                       reference_median: float | None = None) -> tuple[list[float], float]:
+    """Compute fee_rate_sat_vb divided by a trailing window median (or fixed reference median)."""
+    if type(window) is not int or window < 1:
+        raise ValueError("window must be a positive integer")
+    if reference_median is not None and (
+        isinstance(reference_median, bool) or not isinstance(reference_median, (int, float)) or reference_median <= 0
+    ):
+        raise ValueError("reference_median must be positive")
+    from collections import deque
+    from statistics import median
+
+    rates = []
+    for row in rows:
+        feats = row.get("features") if isinstance(row, dict) and "features" in row else row
+        rate = feats.get("fee_rate_sat_vb") if isinstance(feats, dict) else None
+        rates.append(float(rate) if isinstance(rate, (int, float)) and not isinstance(rate, bool) else None)
+
+    valid_rates = [r for r in rates if r is not None]
+    overall_median = max(float(median(valid_rates)), MIN_MEDIAN_FEE_RATE_SAT_VB) if valid_rates else 1.0
+    if reference_median is not None:
+        baseline = max(float(reference_median), MIN_MEDIAN_FEE_RATE_SAT_VB)
+        return [0.0 if r is None else round(r / baseline, 6) for r in rates], overall_median
+
+    trailing: deque[float] = deque(maxlen=window)
+    ratios: list[float] = []
+    for rate in rates:
+        if rate is None:
+            ratios.append(0.0)
+            continue
+        trailing.append(rate)
+        baseline = max(float(median(trailing)), MIN_MEDIAN_FEE_RATE_SAT_VB)
+        ratios.append(round(rate / baseline, 6))
+    return ratios, overall_median
+
